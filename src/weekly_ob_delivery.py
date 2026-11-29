@@ -25,12 +25,20 @@ def first_touch(market, symbol, cached, start, zone):
     return next((b.timestamp + FIVE for b in bars if b.volume > 0 and enters(b, zone)), None)
 
 
-def weekly_events(market, instrument, frames, now):
-    if instrument.get('baseCoin') not in BASES or now - frame_open(now, '4h') >= NOTICE_AGE:
-        return []
+def weekly_status(instrument, frames, now):
+    if instrument.get('baseCoin') not in BASES:
+        return 'outside_scope'
+    if now - frame_open(now, '4h') >= NOTICE_AGE:
+        return 'waiting_close'
     for tf in ('1w', '4h'):
         if not frames.get(tf) or frames[tf][-1].timestamp + TF_MS[tf] != frame_open(now, tf):
-            return []
+            return 'data_unavailable'
+    return 'checked'
+
+
+def weekly_events(market, instrument, frames, now):
+    if weekly_status(instrument, frames, now) != 'checked':
+        return []
     symbol = instrument['symbol']
     cached = frames.get('5m', ())
     return scan_perp(instrument, frames, now, tf='1w',

@@ -137,6 +137,18 @@ jobs:
             python -u run_ict_overlap.py --render-preview --weekly-ob-cisd --state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json
           fi
 
+      - name: Summarize actual alert coverage
+        id: alert_coverage
+        if: always() && steps.scan.outcome != 'skipped'
+        run: python -m src.alert_coverage runtime/ict_overlap/actions.json
+
+      - name: "Coverage · scanned ${{ steps.alert_coverage.outputs.scanned }}/${{ steps.alert_coverage.outputs.configured }} · issues ${{ steps.alert_coverage.outputs.incomplete }} · weekly ${{ steps.alert_coverage.outputs.weekly_selected }} · waiting ${{ steps.alert_coverage.outputs.weekly_waiting }}"
+        if: always() && steps.alert_coverage.outcome == 'success'
+        env:
+          NOT_SELECTED: ${{ steps.alert_coverage.outputs.missing }}
+          PARTIAL_DATA: ${{ steps.alert_coverage.outputs.incomplete_symbols }}
+        run: printf 'Not selected %s\nPartial data %s\n' "$NOT_SELECTED" "$PARTIAL_DATA"
+
       - name: Persist delivery receipts and minute cursors
         if: always() && steps.scan.outcome != 'skipped' && inputs.dry_run != true
         env:

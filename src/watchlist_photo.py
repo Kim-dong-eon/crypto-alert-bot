@@ -56,9 +56,12 @@ def watch_caption(market):
     reason = f"{TF[upper]} 종가가 {broken} · 직전 반대색 봉 몸통이 OB 구간"
     if zone['stage'] == 'ready':
         edge = price(market, zone['cisdLevel'])
-        action = '위 지지' if zone['side'] == 1 else '아래 저항'
-        return (f"{reason}\n첫 복귀 후 {TF[lower]} CISD, {edge} {action} 확인 · "
-                f"{stamp(zone['confirmed'])} KST 마감 기준")
+        side, reaction = ('롱·매수', '위에서 눌림을 지킴') if zone['side'] == 1 else ('숏·매도', '아래에서 반등이 막힘')
+        plan = zone['plan']
+        return (f"[{TF[upper]}→{TF[lower]}] {market['symbol']} · {side} 진입 검토\n"
+                f"진입 참고 {price(market, plan['entry'])} · 손절 {price(market, plan['stop'])} · "
+                f"3R {price(market, plan['target'])} {market['unit']}\n"
+                f"OB 첫 복귀 → CISD → {edge} {reaction} · {stamp(zone['confirmed'])} KST 마감")
     if zone['stage'] == 'confirmed':
         return f"{reason}\n첫 접촉 뒤 {TF[lower]} CISD 마감 · 거래량은 직전 20봉 평균의 {zone['volume']:.2f}배"
     return f"{reason}\n{next_check(zone, lower)}"
@@ -140,6 +143,14 @@ def draw_chart(ax, panel, market, overview):
             if moment is not None:
                 at = next((i for i, row in enumerate(bars) if row[0] < moment <= row[1]), None)
                 mark(at, label, ink, level)
+        if zone.get('plan') and zone['confirmed'] in closes:
+            index = closes.index(zone['confirmed'])
+            reference = zone['plan']['entry']
+            ax.scatter(index, reference, s=53, facecolor=GOLD, edgecolor=BG, linewidth=1, zorder=9)
+            ax.annotate('진입 참고', (index, reference), xytext=(-16, -20), textcoords='offset points',
+                        color=GOLD, fontsize=10, fontweight='bold', ha='right', va='center',
+                        arrowprops={'arrowstyle': '-', 'color': GOLD, 'linewidth': .8},
+                        bbox={'facecolor': PANEL, 'edgecolor': 'none', 'pad': 1.5}, zorder=10)
 
 
 def render_watch_photo(market, path, *, preview=False):
@@ -158,19 +169,29 @@ def render_watch_photo(market, path, *, preview=False):
                                  transform=fig.transFigure, zorder=-1))
 
     status = STATUS[zone['stage']] if zone else '조건 대기'
+    plan = zone.get('plan') if zone else None
     text(.05, .961, market['source'] + (' · 저장 시세 예시' if preview else ''), 11, MUTED)
     text(.95, .961, stamp(market['stamp']) + ' KST', 11, MUTED, ha='right')
     text(.05, .916, market['symbol'], 30, fontweight='bold')
-    text(.95, .915, price(market, market['price']) + ' ' + market['unit'], 19, ha='right', fontweight='bold')
     box(.05, .79, .90, .086, PANEL)
-    box(.05, .79, .003, .086, BLUE)
-    side = ('롱' if zone['side'] == 1 else '숏') + ' 관찰 구간' if zone else '관찰 구간'
-    text(.073, .853, side, 11, BLUE)
-    text(.925, .853, status, 13, GOLD, ha='right', fontweight='bold')
-    if zone and zone['stage'] == 'near':
-        text(.925, .817, f"경계까지 {zone['distance']:.2f}%", 10, MUTED, ha='right')
-    text(.073, .818, f"{zone_text(market, zone)} {market['unit']}" if zone else '대기 중인 구간 없음',
-         21, fontweight='bold')
+    if plan:
+        action, ink = ('롱 · 매수', UP) if zone['side'] == 1 else ('숏 · 매도', DOWN)
+        text(.95, .915, action, 21, ink, ha='right', fontweight='bold')
+        box(.05, .79, .004, .086, GOLD)
+        text(.073, .853, '진입 참고가 · 확인봉 종가', 11, GOLD)
+        text(.073, .817, f"{price(market, plan['entry'])} {market['unit']}", 22, fontweight='bold')
+        text(.925, .852, 'OB 관찰 구간', 11, BLUE, ha='right')
+        text(.925, .817, zone_text(market, zone), 12, ha='right')
+    else:
+        text(.95, .915, price(market, market['price']) + ' ' + market['unit'], 19, ha='right', fontweight='bold')
+        box(.05, .79, .003, .086, BLUE)
+        side = ('롱' if zone['side'] == 1 else '숏') + ' 관찰 구간' if zone else '관찰 구간'
+        text(.073, .853, side, 11, BLUE)
+        text(.925, .853, status, 13, GOLD, ha='right', fontweight='bold')
+        if zone and zone['stage'] == 'near':
+            text(.925, .817, f"경계까지 {zone['distance']:.2f}%", 10, MUTED, ha='right')
+        text(.073, .818, f"{zone_text(market, zone)} {market['unit']}" if zone else '대기 중인 구간 없음',
+             21, fontweight='bold')
 
     text(.05, .755, f"전체 흐름 · {TF[upper['tf']]}", 16, fontweight='bold')
     text(.95, .755, '마감 ' + stamp(upper['stamp']), 10, MUTED, ha='right')
@@ -195,12 +216,12 @@ def render_watch_photo(market, path, *, preview=False):
     else:
         text(.67, .339, '확정 고점·저점 돌파 후\n오더블록 구간을\n다시 관찰합니다.', 11, MUTED, linespacing=1.55)
 
-    if zone and zone.get('plan'):
+    if plan:
         box(.05, .030, .90, .078, PANEL)
-        for x, key, name, ink in ((.07, 'entry', '마감가 참고', GOLD), (.37, 'stop', '구조 손절', DOWN),
+        for x, key, name, ink in ((.07, 'entry', '진입 참고가', GOLD), (.37, 'stop', '구조 손절가', DOWN),
                                   (.67, 'target', '참고가 기준 3R', UP)):
             text(x, .086, name, 10, ink)
-            text(x, .054, price(market, zone['plan'][key]), 16, fontweight='bold')
+            text(x, .054, price(market, plan[key]), 16, fontweight='bold')
     else:
         box(.05, .036, .90, .064, PANEL)
         text(.07, .068, '확인 결과' if zone and zone['stage'] == 'confirmed' else '다음 확인', 11, BLUE)

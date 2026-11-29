@@ -31,7 +31,7 @@ from src.common_listings import binance_listings,select_common_instruments
 from src.overlap_diversification import diversification_gate
 from src.overlap_status import overview_events
 from src.stock_departure import NasdaqHistory, US_EQUITIES, stock_contacts, cash_close, contract_reference
-from src.weekly_ob_delivery import deliver_weekly, weekly_events
+from src.weekly_ob_delivery import deliver_weekly, weekly_events, weekly_status
 
 ROOT=Path(__file__).resolve().parent
 ENTRY_NOTIONAL_USDT = 1000.
@@ -153,12 +153,15 @@ def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None
             result=scan(symbol,frames,observed,price,equilibrium_filter=True,minute_bars=minute_bars,touch_since=since)
         result.update(minute_coverage=minute_coverage,minute_error=minute_error)
         if weekly_ob:
+            result['weekly_ob_status'] = weekly_status(instrument, frames, observed)
             try:
-                events = weekly_events(market, instrument, frames, observed)
-                if events:
-                    result['weekly_ob'] = events
+                if result['weekly_ob_status'] == 'checked':
+                    events = weekly_events(market, instrument, frames, observed)
+                    if events:
+                        result['weekly_ob'] = events
             except (OSError, requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError) as error:
                 result['weekly_ob_error'] = type(error).__name__
+                result['weekly_ob_status'] = 'data_unavailable'
                 print(f'{symbol} 주봉 알림 검사 보류 ({type(error).__name__})', flush=True)
         if graded and instrument.get('symbolType') == 'crypto':
             try:
