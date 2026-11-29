@@ -26,6 +26,7 @@ from src.overlap_entry import recent_minutes,MINUTE
 from src.overlap_market import PublicMarket,select_instruments,quote_price
 from src.overlap_delivery import OverlapLedger
 from src.ict_notices import single_writer,telegram_sender
+from src.ict_watch_alerts import deliver_watch_alerts, format_watch_alert, scan_watch_alerts
 from src.common_listings import binance_listings,select_common_instruments
 from src.overlap_diversification import diversification_gate
 from src.overlap_status import overview_events
@@ -150,6 +151,12 @@ def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None
         else:
             result=scan(symbol,frames,observed,price,equilibrium_filter=True,minute_bars=minute_bars,touch_since=since)
         result.update(minute_coverage=minute_coverage,minute_error=minute_error)
+        if graded and instrument.get('symbolType') == 'crypto':
+            try:
+                result['ict_watch'] = scan_watch_alerts(symbol, frames, observed)
+            except (ValueError, TypeError, KeyError, IndexError) as error:
+                result['ict_watch_error'] = type(error).__name__
+                print(f'{symbol} ICT 관찰 계산 보류 ({type(error).__name__})')
         exchange_status = {k:v['status'] for k,v in result['tracks'].items()}
         if graded and instrument['baseCoin'] in US_EQUITIES and minute_coverage:
             try:
@@ -357,6 +364,14 @@ def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=N
                        'failed': sum(part[key]['failed'] for part in reports)}
     report['status_delivery']['symbols'] = [symbol for part in reports for symbol in part['status_delivery']['symbols']]
     report['execution_checks'] = {k:v for part in reports for k,v in part.get('execution_checks', {}).items()}
+    observations = [event for result in report['symbols'] for event in result.get('ict_watch', ())]
+    if sender:
+        report['ict_watch_delivery'] = deliver_watch_alerts(
+            observations, ledger, unit_text_sender or sender, int(time.time()*1000))
+        print(f"ICT 관찰 알림: {report['ict_watch_delivery']}", flush=True)
+    else:
+        for event in observations:
+            print(format_watch_alert(event))
     if snapshot:
         path = Path(snapshot)
         path.parent.mkdir(parents=True, exist_ok=True)
