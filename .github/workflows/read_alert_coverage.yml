@@ -1,0 +1,68 @@
+name: Read actual alert coverage
+on:
+  push:
+    branches: ['codex/weekly-coverage-audit-20261129-1971']
+    paths: ['.github/workflows/read_alert_coverage.yml']
+permissions:
+  actions: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Decode the operating scan snapshot
+        id: snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNAPSHOT_RUN: '46262070633'
+        run: |
+          python - <<'PY'
+          import io
+          import json
+          import os
+          from pathlib import PurePosixPath
+          import re
+          from urllib.request import Request, urlopen
+          from zipfile import ZipFile
+
+          base = "https://api.github.com/repos/Kim-dong-eon/crypto-alert-bot"
+          run = os.environ["SNAPSHOT_RUN"]
+          headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"}
+          def get(path):
+              with urlopen(Request(base + path, headers=headers), timeout=15) as response:
+                  return response.read()
+
+          result = json.loads(get("/actions/runs/" + run + "/artifacts"))
+          artifact = next(row for row in result["artifacts"] if row["name"] == "ict-observation-" + run + "-1")
+          with ZipFile(io.BytesIO(get("/actions/artifacts/" + str(artifact["id"]) + "/zip"))) as z:
+              path = next(name for name in z.namelist() if PurePosixPath(name).name == "actions.json")
+              snapshot = json.loads(z.read(path))
+
+          failures = {row["symbol"]: row for row in snapshot["failures"]}
+          results = {row["symbol"]: row for row in snapshot["symbols"]}
+          details = []
+          for item in snapshot["instruments"]:
+              symbol = item["symbol"]
+              issues = []
+              result = results.get(symbol)
+              if result is None:
+                  issues.append("not scanned")
+              else:
+                  for scope, track in result.get("tracks", {}).items():
+                      if track.get("status") == "data_unavailable":
+                          issues.append(scope + ":no data")
+              failure = failures.get(symbol) or {}
+              for tf, issue in (failure.get("frames") or {}).items():
+                  issues.append(tf + ":" + str(issue))
+              for feed in ("minutes", "stock"):
+                  if failure.get(feed):
+                      issues.append(feed + ":" + str(failure[feed]))
+              if issues:
+                  details.append(item["baseCoin"] + "[" + ",".join(issues) + "]")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              listing = "; ".join(details) or "none"
+              output.write("issues=" + re.sub(r"[^a-zA-Z0-9:;.,_ /\[\]-]", "", listing)[:240] + "\n")
+          PY
+      - name: "Partial data · ${{ steps.snapshot.outputs.issues }}"
+        run: echo "Coverage audit complete"
