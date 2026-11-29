@@ -28,9 +28,10 @@ jobs:
 
           base = "https://api.github.com/repos/Kim-dong-eon/crypto-alert-bot"
           run = os.environ["SNAPSHOT_RUN"]
-          headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"}
           def get(path):
-              with urlopen(Request(base + path, headers=headers), timeout=15) as response:
+              request = Request(base + path, headers={"Accept": "application/vnd.github+json"})
+              request.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+              with urlopen(request, timeout=15) as response:
                   return response.read()
 
           result = json.loads(get("/actions/runs/" + run + "/artifacts"))
