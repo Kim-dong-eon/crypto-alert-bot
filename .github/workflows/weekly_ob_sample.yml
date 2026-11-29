@@ -1,0 +1,48 @@
+name: Weekly OB clear entry sample
+run-name: Send the revised weekly OB photo to Telegram
+
+on:
+  push:
+    branches:
+      - 'codex/weekly-ob-clear-sample-20261129-4743'
+    paths:
+      - '.github/workflows/weekly_ob_sample.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  send-sample:
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install photo sender dependency
+        run: python -m pip install --disable-pip-version-check 'requests>=2.32,<3'
+      - name: Send one example photo to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from src.overlap_telegram import TelegramMedia
+
+          sample = Path("tests/fixtures/weekly_ob_sample.png")
+          caption = (
+              "[과거 BTC 예시] 주봉→4시간봉 · 숏(매도)\n"
+              "진입 참고 78,500.8 · 손절 82,799.1 · 3R 65,605.9 USDT\n"
+              "OB 첫 복귀 → CISD → 79,090.8 아래에서 반등이 막힘 · 08/26 09:00 KST 마감."
+          )
+          media = TelegramMedia(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"])
+          if not media.send_images([(sample, caption)]):
+              raise SystemExit("Telegram did not confirm the sample photo")
+          print("Telegram confirmed one sample photo.")
+          PY
