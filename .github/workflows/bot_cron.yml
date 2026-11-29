@@ -93,7 +93,7 @@ jobs:
 
       - name: Verify pullback alerts, delivery locks and charts
         if: inputs.dry_run
-        run: python -m unittest tests.test_ict_overlap tests.test_overlap_charts tests.test_overlap_structure tests.test_common_listings tests.test_overlap_diversification tests.test_overlap_status tests.test_structure_review tests.test_structure_alerts tests.test_overlap_entry tests.test_anchored_overlap tests.test_pullback_alerts tests.test_staircase_rules tests.test_star_alerts tests.test_star_retests tests.test_unified_alerts tests.test_alert_confluence tests.test_alert_presentation tests.test_live_weekly tests.test_formation_map -q
+        run: python -m unittest tests.test_ict_overlap tests.test_overlap_charts tests.test_overlap_structure tests.test_common_listings tests.test_overlap_diversification tests.test_overlap_status tests.test_structure_review tests.test_structure_alerts tests.test_overlap_entry tests.test_anchored_overlap tests.test_pullback_alerts tests.test_staircase_rules tests.test_star_alerts tests.test_star_retests tests.test_unified_alerts tests.test_alert_confluence tests.test_alert_presentation tests.test_live_weekly tests.test_formation_map tests.test_weekly_ob_delivery -q
 
       - name: Restore closed-candle cache
         id: candles
@@ -122,7 +122,7 @@ jobs:
             if [ -n "$UNLOCK_SYMBOL" ]; then
               python run_ict_overlap.py --state alert_state/ict_overlap.json --unlock "$UNLOCK_SYMBOL" "$UNLOCK_TRACK"
             fi
-            args=(--send --state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json)
+            args=(--send --weekly-ob-cisd --state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json)
             if [ "$BOT_RESEND" = "true" ]; then
               args+=(--resend-current)
             fi
@@ -134,7 +134,7 @@ jobs:
             fi
             python -u run_ict_overlap.py "${args[@]}"
           else
-            python -u run_ict_overlap.py --render-preview --state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json
+            python -u run_ict_overlap.py --render-preview --weekly-ob-cisd --state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json
           fi
 
       - name: Persist delivery receipts and minute cursors

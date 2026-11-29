@@ -31,6 +31,7 @@ from src.common_listings import binance_listings,select_common_instruments
 from src.overlap_diversification import diversification_gate
 from src.overlap_status import overview_events
 from src.stock_departure import NasdaqHistory, US_EQUITIES, stock_contacts, cash_close, contract_reference
+from src.weekly_ob_delivery import deliver_weekly, weekly_events
 
 ROOT=Path(__file__).resolve().parent
 ENTRY_NOTIONAL_USDT = 1000.
@@ -41,7 +42,7 @@ from config.overlap_settings import MULTIBAR_OB_FRAMES, ALLOW_MIDDLE_FVG, REQUIR
 DEPARTURE_OB_FRAMES = MULTIBAR_OB_FRAMES
 
 
-def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None,image_sender=None,render_previews=False,listing_check=None,status_symbols=(),unit_text_sender=None,entry_notional=ENTRY_NOTIONAL_USDT,*,read_tickers=None):
+def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None,image_sender=None,render_previews=False,listing_check=None,status_symbols=(),unit_text_sender=None,entry_notional=ENTRY_NOTIONAL_USDT,*,read_tickers=None,weekly_ob=False):
     results=[];failures=[];chart_frames={}
     graded = isinstance(ledger, StarAlertLedger)
     require_execution = graded and ledger.require_execution
@@ -151,6 +152,14 @@ def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None
         else:
             result=scan(symbol,frames,observed,price,equilibrium_filter=True,minute_bars=minute_bars,touch_since=since)
         result.update(minute_coverage=minute_coverage,minute_error=minute_error)
+        if weekly_ob:
+            try:
+                events = weekly_events(market, instrument, frames, observed)
+                if events:
+                    result['weekly_ob'] = events
+            except (OSError, requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError) as error:
+                result['weekly_ob_error'] = type(error).__name__
+                print(f'{symbol} 주봉 알림 검사 보류 ({type(error).__name__})', flush=True)
         if graded and instrument.get('symbolType') == 'crypto':
             try:
                 result['ict_watch'] = scan_watch_alerts(symbol, frames, observed)
@@ -307,6 +316,10 @@ def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None
             ledger.save()
     report={"as_of":int(time.time()*1000),"mode":"send" if sender else "preview","exchange":"bitget","category":"USDT-FUTURES","strategy":POLICY,'paths':paths,'deduplication_enabled':True,"binance_listing_check":listing_check,"instruments":instruments,"symbols":results,"failures":failures,"delivery":delivery,'status_delivery':status_delivery}
     report['ruleset']=STAR_RULESET if graded else RULESET
+    if weekly_ob:
+        events = [event for result in results for event in result.get('weekly_ob', ())]
+        report['weekly_ob_delivery'] = deliver_weekly(events, ledger, image_sender, int(time.time()*1000),
+                                                      ROOT/'runtime/ict_overlap/charts', preview=render_previews)
     if graded:
         report['formation_tracks'] = FORMATION_TRACKS
         report['origin_tracks'] = FORMATION_TRACKS
@@ -325,7 +338,7 @@ def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None
 
 def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=None,
              image_sender=None, render_previews=False, listing_check=None, status_symbols=(),
-             unit_text_sender=None, entry_notional=ENTRY_NOTIONAL_USDT):
+             unit_text_sender=None, entry_notional=ENTRY_NOTIONAL_USDT, *, weekly_ob=False):
     start = time.perf_counter()
     public_market = market if isinstance(market, PublicMarket) else getattr(market, 'public', None)
     meter = public_market if isinstance(public_market, PublicMarket) else None
@@ -344,6 +357,9 @@ def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=N
             ticker_snapshot = market.tickers()
         return ticker_snapshot
 
+    batch_options = {'read_tickers': read_tickers}
+    if weekly_ob:
+        batch_options['weekly_ob'] = True
     try:
         for instrument in instruments:
             # Delivery clears the one-shot flag after each symbol's batch.
@@ -351,7 +367,7 @@ def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=N
             reports.append(_run_batch(market, [instrument], ledger, sender, persist, None,
                                       image_sender, render_previews, listing_check,
                                       tuple(s for s in status_symbols if s == instrument["symbol"]),
-                                      unit_text_sender, entry_notional, read_tickers=read_tickers))
+                                      unit_text_sender, entry_notional, **batch_options))
     finally:
         ledger.force_resend = False
     if not reports:
@@ -364,6 +380,11 @@ def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=N
                        'failed': sum(part[key]['failed'] for part in reports)}
     report['status_delivery']['symbols'] = [symbol for part in reports for symbol in part['status_delivery']['symbols']]
     report['execution_checks'] = {k:v for part in reports for k,v in part.get('execution_checks', {}).items()}
+    if weekly_ob:
+        weekly_batches = [part['weekly_ob_delivery'] for part in reports]
+        report['weekly_ob_delivery'] = {key: sum(batch[key] for batch in weekly_batches)
+                                        for key in weekly_batches[0]}
+        print(f"주봉 OB → 4시간봉 알림: {report['weekly_ob_delivery']}", flush=True)
     observations = [event for result in report['symbols'] for event in result.get('ict_watch', ())]
     if sender:
         report['ict_watch_delivery'] = deliver_watch_alerts(
@@ -401,6 +422,7 @@ def wait_for_next_scan(started_at, *, deadline=None):
 def main(argv=None):
     parser=argparse.ArgumentParser(description="별점 알림: 초단기1H/15m/5m·단기4H/1H/15m·중기1D/4H/1H·장기1W/1D/4H")
     parser.add_argument('--send',action='store_true')
+    parser.add_argument('--weekly-ob-cisd', action='store_true', help='주봉 OB → 4시간봉 눌림 마감 사진 알림 추가')
     parser.add_argument('--watch', action='store_true', help='검사 시작 기준 60초 간격으로 상시 감시')
     parser.add_argument('--watch-seconds', type=int,
                         help='이 시간이 지나면 새 검사를 시작하지 않고 종료 (--watch 전용)')
@@ -462,13 +484,14 @@ def main(argv=None):
                     binance_rows,listing_check=binance_listings(ROOT/'config/binance_contracts.json',market.cache/'binance_contracts.json')
                     instruments=select_common_instruments(select_instruments(market.instruments(),bases),binance_rows,exclude_korean_equities=True)
                     catalog_checked=time.monotonic()
-                report=run_once(market,instruments,ledger,sender,persist=args.watch,snapshot=args.snapshot,image_sender=image_sender,render_previews=args.render_preview,listing_check=listing_check,status_symbols=inspect_symbols,unit_text_sender=unit_text_sender,entry_notional=args.entry_notional)
+                report=run_once(market,instruments,ledger,sender,persist=args.watch,snapshot=args.snapshot,image_sender=image_sender,render_previews=args.render_preview,listing_check=listing_check,status_symbols=inspect_symbols,unit_text_sender=unit_text_sender,entry_notional=args.entry_notional,weekly_ob=args.weekly_ob_cisd)
             except Exception as error:
                 if not args.watch:raise
                 failed = True
                 print(f'시세 확인 보류 ({type(error).__name__}); 다음 주기에 재시도',flush=True)
             else:
-                failed = bool(report['failures'] or report['delivery']['failed'] or report['status_delivery']['failed'])
+                failed = bool(report['failures'] or report['delivery']['failed'] or report['status_delivery']['failed']
+                              or report.get('weekly_ob_delivery', {}).get('failed'))
             if not args.watch or not wait_for_next_scan(started_at, deadline=deadline):
                 return int(failed)
             started_at = time.monotonic()
