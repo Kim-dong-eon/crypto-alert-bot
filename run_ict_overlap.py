@@ -1,5 +1,6 @@
 """Graded OB reaction alerts; preview by default."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import json
 import math
@@ -32,6 +33,7 @@ from src.overlap_diversification import diversification_gate
 from src.overlap_status import overview_events
 from src.stock_departure import NasdaqHistory, US_EQUITIES, stock_contacts, cash_close, contract_reference
 from src.weekly_ob_delivery import deliver_weekly, weekly_events, weekly_status
+from src.cash_weekly import scan_cash_markets
 
 ROOT=Path(__file__).resolve().parent
 ENTRY_NOTIONAL_USDT = 1000.
@@ -341,7 +343,7 @@ def _run_batch(market,instruments,ledger,sender=None,persist=False,snapshot=None
 
 def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=None,
              image_sender=None, render_previews=False, listing_check=None, status_symbols=(),
-             unit_text_sender=None, entry_notional=ENTRY_NOTIONAL_USDT, *, weekly_ob=False):
+             unit_text_sender=None, entry_notional=ENTRY_NOTIONAL_USDT, *, weekly_ob=False, cash_bases=()):
     start = time.perf_counter()
     public_market = market if isinstance(market, PublicMarket) else getattr(market, 'public', None)
     meter = public_market if isinstance(public_market, PublicMarket) else None
@@ -363,6 +365,9 @@ def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=N
     batch_options = {'read_tickers': read_tickers}
     if weekly_ob:
         batch_options['weekly_ob'] = True
+    cash_pool = ThreadPoolExecutor(max_workers=1) if weekly_ob and cash_bases else None
+    cash_scan = (cash_pool.submit(scan_cash_markets, cash_bases, market.cache, int(time.time()*1000))
+                 if cash_pool else None)
     try:
         for instrument in instruments:
             # Delivery clears the one-shot flag after each symbol's batch.
@@ -373,6 +378,8 @@ def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=N
                                       unit_text_sender, entry_notional, **batch_options))
     finally:
         ledger.force_resend = False
+        if cash_pool:
+            cash_pool.shutdown()
     if not reports:
         raise ValueError('No instruments to scan')
     report = dict(reports[-1])
@@ -385,6 +392,11 @@ def run_once(market, instruments, ledger, sender=None, persist=False, snapshot=N
     report['execution_checks'] = {k:v for part in reports for k,v in part.get('execution_checks', {}).items()}
     if weekly_ob:
         weekly_batches = [part['weekly_ob_delivery'] for part in reports]
+        if cash_scan:
+            report['cash_weekly'] = cash_scan.result()
+            events = [event for item in report['cash_weekly'].values() for event in item['events']]
+            weekly_batches.append(deliver_weekly(events, ledger, image_sender, int(time.time()*1000),
+                                                ROOT/'runtime/ict_overlap/charts', preview=render_previews))
         report['weekly_ob_delivery'] = {key: sum(batch[key] for batch in weekly_batches)
                                         for key in weekly_batches[0]}
         print(f"주봉 OB → 4시간봉 알림: {report['weekly_ob_delivery']}", flush=True)
@@ -487,7 +499,7 @@ def main(argv=None):
                     binance_rows,listing_check=binance_listings(ROOT/'config/binance_contracts.json',market.cache/'binance_contracts.json')
                     instruments=select_common_instruments(select_instruments(market.instruments(),bases),binance_rows,exclude_korean_equities=True)
                     catalog_checked=time.monotonic()
-                report=run_once(market,instruments,ledger,sender,persist=args.watch,snapshot=args.snapshot,image_sender=image_sender,render_previews=args.render_preview,listing_check=listing_check,status_symbols=inspect_symbols,unit_text_sender=unit_text_sender,entry_notional=args.entry_notional,weekly_ob=args.weekly_ob_cisd)
+                report=run_once(market,instruments,ledger,sender,persist=args.watch,snapshot=args.snapshot,image_sender=image_sender,render_previews=args.render_preview,listing_check=listing_check,status_symbols=inspect_symbols,unit_text_sender=unit_text_sender,entry_notional=args.entry_notional,weekly_ob=args.weekly_ob_cisd,cash_bases=bases)
             except Exception as error:
                 if not args.watch:raise
                 failed = True

@@ -55,7 +55,8 @@ def deliver_weekly(events, ledger, send_images, now, folder, *, preview=False):
     receipts = ledger.state.get(RECEIPTS, {})
     for event in events:
         key = event['id']
-        if not 0 <= now - event['stamp'] < NOTICE_AGE or (send_images is not None and key in receipts):
+        expiry = event.get('expires', event['stamp'] + NOTICE_AGE)
+        if not event['stamp'] <= now < expiry or (send_images is not None and key in receipts):
             continue
         symbol = event['symbol'].removesuffix('.P')
         file = Path(folder) / f'{symbol}_weekly_ob_{event["stamp"]}.png'
@@ -69,8 +70,8 @@ def deliver_weekly(events, ledger, send_images, now, folder, *, preview=False):
             counts['previewed'] += 1
             continue
 
-        receipts = {k: r for k, r in receipts.items() if now-r['stamp'] < NOTICE_AGE}
-        receipts[key] = {'stamp': event['stamp'], 'outcome': 'attempted'}
+        receipts = {k: r for k, r in receipts.items() if now < r.get('expires', r['stamp'] + NOTICE_AGE)}
+        receipts[key] = {'stamp': event['stamp'], 'expires': expiry, 'outcome': 'attempted'}
         ledger.state[RECEIPTS] = receipts
         ledger.save()
         try:

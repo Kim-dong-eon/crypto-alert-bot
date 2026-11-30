@@ -83,7 +83,8 @@ def price_plan(entry, boundary, side, increment):
     return {'entry': float(entry), 'stop': float(stop), 'target': float(target)}
 
 
-def pullback(rows, start, zone, lower_tf, window, now, increment, first_touch=None):
+def pullback(rows, start, zone, lower_tf, window, now, increment, first_touch=None, *,
+             full_starts=None, notice_age=NOTICE_AGE):
     side, boundary = zone['side'], zone['boundary']
     touch = signal = level = reference = volume = contact_open = None
     pulled = False
@@ -97,10 +98,12 @@ def pullback(rows, start, zone, lower_tf, window, now, increment, first_touch=No
             if enters(bar, zone):
                 touch = closed if first_touch is None else first_touch
                 contact_open = bar.timestamp
-                if now - touch > 2 * window + NOTICE_AGE:
+                if now - touch > 2 * window + notice_age:
                     break
             continue
-        if closed - bar.timestamp != TF_MS[lower_tf]:
+        complete = (closed - bar.timestamp == TF_MS[lower_tf] if full_starts is None
+                    else bar.timestamp in full_starts)
+        if not complete:
             continue
         if signal is not None:
             if closed > signal + window or side * (adverse(bar, side) - level) < 0:
@@ -109,7 +112,7 @@ def pullback(rows, start, zone, lower_tf, window, now, increment, first_touch=No
             else:
                 pulled |= side * (adverse(bar, side) - reference) < 0
                 if pulled and side * (bar.close - reference) >= 0 and side * (bar.close - bar.open) > 0:
-                    if now - closed >= NOTICE_AGE:
+                    if now - closed >= notice_age:
                         break
                     plan = price_plan(bar.close, boundary, side, increment)
                     if plan:
@@ -133,14 +136,16 @@ def price_panel(rows, tf, limit):
 
 
 def scan_ob_cisd(symbol, upper, lower, tf, now, *, source, unit, digits, increment=None,
-                 long_only=False, resolve_touch=None):
+                 long_only=False, resolve_touch=None, full_starts=None, prehistory=None,
+                 notice_age=NOTICE_AGE):
     """Examine only known candles. Each row carries its actual close time."""
     low_tf, window = TRACKS[tf]
-    if not upper or not lower or not 0 <= now - lower[-1][1] < NOTICE_AGE:
+    if not upper or not lower or not 0 <= now - lower[-1][1] < notice_age:
         return []
     times = [b.timestamp for b, _ in lower]
     # A partial upper candle at the start of lower data cannot prove a first visit.
-    history_start = next((b.timestamp for b, _ in upper if b.timestamp >= times[0]), None)
+    earlier = upper if prehistory is None else prehistory
+    history_start = next((b.timestamp for b, _ in earlier if b.timestamp >= times[0]), None)
     if history_start is None:
         return []
     events = {}
@@ -149,17 +154,19 @@ def scan_ob_cisd(symbol, upper, lower, tf, now, *, source, unit, digits, increme
         if (long_only and zone['side'] < 0) or now - formed >= 220 * TF_MS[tf]:
             continue
         if any(enters(b, zone) or zone['side'] * (adverse(b, zone['side']) - zone['boundary']) < 0
-               for b, _ in upper if formed <= b.timestamp < history_start):
+               for b, _ in earlier if formed <= b.timestamp < history_start):
             continue
         i = bisect_left(times, max(formed, history_start))
-        checked = pullback(lower, i, zone, low_tf, window, now, increment)
+        checked = pullback(lower, i, zone, low_tf, window, now, increment,
+                           full_starts=full_starts, notice_age=notice_age)
         if not checked:
             continue
         if resolve_touch is not None:
             exact_touch = resolve_touch(checked['contactOpen'], zone)
             if exact_touch is None:
                 continue
-            checked = pullback(lower, i, zone, low_tf, window, now, increment, exact_touch)
+            checked = pullback(lower, i, zone, low_tf, window, now, increment, exact_touch,
+                               full_starts=full_starts, notice_age=notice_age)
             if not checked:
                 continue
         closed = checked['confirmed']
@@ -170,7 +177,7 @@ def scan_ob_cisd(symbol, upper, lower, tf, now, *, source, unit, digits, increme
         lower_chart = [row for row in lower if row[1] <= closed]
         events[closed] = {'id': f'{source}:{symbol}:{tf}:{closed}', 'symbol': symbol,
                           'source': source, 'unit': unit, 'decimal': digits, 'stamp': closed,
-                          'price': checked['plan']['entry'], 'zone': checked,
+                          'price': checked['plan']['entry'], 'zone': checked, 'expires': closed + notice_age,
                           'charts': [price_panel(upper_chart, tf, 42), price_panel(lower_chart, low_tf, 30)]}
     return list(events.values())
 
