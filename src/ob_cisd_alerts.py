@@ -137,7 +137,7 @@ def price_panel(rows, tf, limit):
 
 def scan_ob_cisd(symbol, upper, lower, tf, now, *, source, unit, digits, increment=None,
                  long_only=False, resolve_touch=None, full_starts=None, prehistory=None,
-                 notice_age=NOTICE_AGE):
+                 notice_age=NOTICE_AGE, history_start=None):
     """Examine only known candles. Each row carries its actual close time."""
     low_tf, window = TRACKS[tf]
     if not upper or not lower or not 0 <= now - lower[-1][1] < notice_age:
@@ -145,7 +145,8 @@ def scan_ob_cisd(symbol, upper, lower, tf, now, *, source, unit, digits, increme
     times = [b.timestamp for b, _ in lower]
     # A partial upper candle at the start of lower data cannot prove a first visit.
     earlier = upper if prehistory is None else prehistory
-    history_start = next((b.timestamp for b, _ in earlier if b.timestamp >= times[0]), None)
+    if history_start is None:
+        history_start = next((b.timestamp for b, _ in earlier if b.timestamp >= times[0]), None)
     if history_start is None:
         return []
     events = {}

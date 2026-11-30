@@ -10,11 +10,12 @@ BASES = frozenset((*CRYPTO_BASES, *DIVERSIFIER_BASES))
 FOUR = TF_MS['4h']
 FIVE = TF_MS['5m']
 RECEIPTS = 'weekly_ob_cisd_receipts'
-PHOTO_TRACKS = {'1w': (RECEIPTS, 'weekly_ob'), '4h': ('four_hour_ob_cisd_receipts', 'four_hour_ob')}
+PHOTO_TRACKS = {'1w': (RECEIPTS, 'weekly_ob'), '4h': ('four_hour_ob_cisd_receipts', 'four_hour_ob'),
+                '1d': ('daily_ob_cisd_receipts', 'daily_ob')}
 
 
-def first_touch(market, symbol, cached, start, zone):
-    end = start + FOUR
+def first_touch(market, symbol, cached, start, zone, *, duration=FOUR):
+    end = start + duration
     bars = [b for b in cached if start <= b.timestamp < end]
     if [b.timestamp for b in bars] != list(range(start, end, FIVE)):
         payload = market.get('history-candles', category='USDT-FUTURES', symbol=symbol,
@@ -22,7 +23,7 @@ def first_touch(market, symbol, cached, start, zone):
         rows = sorted((int(r[0]), *map(float, r[1:6])) for r in payload if start <= int(r[0]) < end)
         bars = closed_bars(rows, '5m', end)
     if [b.timestamp for b in bars] != list(range(start, end, FIVE)):
-        raise ValueError('Incomplete 5m history for the first weekly OB contact')
+        raise ValueError('Incomplete 5m history for the first OB contact')
     return next((b.timestamp + FIVE for b in bars if b.volume > 0 and enters(b, zone)), None)
 
 

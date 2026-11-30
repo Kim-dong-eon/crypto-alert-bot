@@ -470,6 +470,8 @@ def main(argv=None):
     parser.add_argument('--snapshot',type=Path,default=ROOT/'runtime/ict_overlap/preview.json')
     parser.add_argument('--unlock',nargs=2,metavar=('SYMBOL','TRACK'),help='특정 종목·단기/중기/장기 잠금만 수동 해제')
     args=parser.parse_args(argv)
+    if args.send and os.getenv('GITHUB_ACTIONS') == 'true':
+        parser.error('GitHub Actions sends CISD photos through run_ob_cisd_alerts.py')
     if args.watch_seconds is not None and (not args.watch or args.watch_seconds <= 0):
         parser.error('--watch-seconds requires --watch and a positive duration')
     if not math.isfinite(args.entry_notional) or args.entry_notional <= 0:parser.error('--entry-notional must be positive')

@@ -1,4 +1,4 @@
-name: ICT Overlap Alerts
+name: OB CISD Photo Alerts
 
 on:
   # cron-job.org calls this dispatch endpoint every minute.
@@ -9,23 +9,23 @@ on:
         type: boolean
         default: false
       unlock_symbol:
-        description: 'Optional: unlock this exchange symbol, e.g. BTCUSDT'
+        description: 'Legacy input, ignored by CISD photo alerts'
         type: string
         default: ''
       resend_current:
-        description: 'One run only: resend all currently eligible zones, then keep normal locks enabled'
+        description: 'Legacy input, ignored by CISD photo alerts'
         type: boolean
         default: false
       reset_alerts:
-        description: 'Start a fresh alert ledger from this run'
+        description: 'Legacy input, ignored by CISD photo alerts'
         type: boolean
         default: false
       inspect_symbol:
-        description: 'One run only: send all three scope states; comma-separated verified symbols, e.g. BTCUSDT,AAPLUSDT'
+        description: 'Legacy input, ignored by CISD photo alerts'
         type: string
         default: ''
       unlock_track:
-        description: 'Scope to unlock: short=단기, medium=중기, long=장기'
+        description: 'Legacy input, ignored by CISD photo alerts'
         type: choice
         options: [fast, short, medium, long]
         default: short
@@ -41,7 +41,7 @@ jobs:
   run-bot:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 6
     env:
       PYTHONIOENCODING: utf-8
       MPLBACKEND: Agg
@@ -93,7 +93,7 @@ jobs:
 
       - name: Verify pullback alerts, delivery locks and charts
         if: inputs.dry_run
-        run: python -m unittest tests.test_ict_overlap tests.test_overlap_charts tests.test_overlap_structure tests.test_common_listings tests.test_overlap_diversification tests.test_overlap_status tests.test_structure_review tests.test_structure_alerts tests.test_overlap_entry tests.test_anchored_overlap tests.test_pullback_alerts tests.test_staircase_rules tests.test_star_alerts tests.test_star_retests tests.test_unified_alerts tests.test_alert_confluence tests.test_alert_presentation tests.test_live_weekly tests.test_formation_map tests.test_weekly_ob_delivery tests.test_cash_weekly -q
+        run: python -m unittest tests.test_ict_overlap tests.test_overlap_charts tests.test_overlap_structure tests.test_common_listings tests.test_overlap_diversification tests.test_overlap_status tests.test_structure_review tests.test_structure_alerts tests.test_overlap_entry tests.test_anchored_overlap tests.test_pullback_alerts tests.test_staircase_rules tests.test_star_alerts tests.test_star_retests tests.test_unified_alerts tests.test_alert_confluence tests.test_alert_presentation tests.test_live_weekly tests.test_formation_map tests.test_weekly_ob_delivery tests.test_cash_weekly tests.test_ob_cisd_operation -q
 
       - name: Restore closed-candle cache
         id: candles
@@ -105,51 +105,19 @@ jobs:
             ict-candles-v10-${{ runner.os }}-
             ict-candles-v9-${{ runner.os }}-
 
-      - name: Scan and deliver LONG/SHORT chart alerts
+      - name: Scan 29 markets and deliver only CISD photos
         id: scan
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BOT_SEND: ${{ inputs.dry_run != true }}
-          UNLOCK_SYMBOL: ${{ inputs.unlock_symbol }}
-          UNLOCK_TRACK: ${{ inputs.unlock_track }}
-          BOT_RESEND: ${{ inputs.resend_current }}
-          BOT_RESET: ${{ inputs.reset_alerts }}
-          BOT_INSPECT: ${{ inputs.inspect_symbol }}
         run: |
           touch "$RUNNER_TEMP/ict-candle-cache-start"
-          if [ "$BOT_SEND" = "true" ]; then
-            if [ -n "$UNLOCK_SYMBOL" ]; then
-              python run_ict_overlap.py --state alert_state/ict_overlap.json --unlock "$UNLOCK_SYMBOL" "$UNLOCK_TRACK"
-            fi
-            args=(--send --weekly-ob-cisd --four-hour-ob-cisd --state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json)
-            if [ "$BOT_RESEND" = "true" ]; then
-              args+=(--resend-current)
-            fi
-            if [ "$BOT_RESET" = "true" ]; then
-              args+=(--reset-alerts)
-            fi
-            if [ -n "$BOT_INSPECT" ]; then
-              args+=(--inspect-symbol "$BOT_INSPECT")
-            fi
-            python -u run_ict_overlap.py "${args[@]}"
-          else
-            python -u run_ict_overlap.py --render-preview --weekly-ob-cisd --four-hour-ob-cisd --state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json
-          fi
+          args=(--state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json)
+          if [ "$BOT_SEND" = "true" ]; then args+=(--send); fi
+          python -u run_ob_cisd_alerts.py "${args[@]}"
 
-      - name: Summarize actual alert coverage
-        id: alert_coverage
-        if: always() && steps.scan.outcome != 'skipped'
-        run: python -m src.alert_coverage runtime/ict_overlap/actions.json
-
-      - name: "Coverage · scanned ${{ steps.alert_coverage.outputs.scanned }}/${{ steps.alert_coverage.outputs.configured }} · issues ${{ steps.alert_coverage.outputs.incomplete }} · weekly ${{ steps.alert_coverage.outputs.weekly_selected }} · cash ${{ steps.alert_coverage.outputs.weekly_cash }} · waiting ${{ steps.alert_coverage.outputs.weekly_waiting }} · 4h/5m ${{ steps.alert_coverage.outputs.four_hour_checked }}/${{ steps.alert_coverage.outputs.four_hour_selected }}"
-        if: always() && steps.alert_coverage.outcome == 'success'
-        env:
-          NOT_SELECTED: ${{ steps.alert_coverage.outputs.missing }}
-          PARTIAL_DATA: ${{ steps.alert_coverage.outputs.incomplete_symbols }}
-        run: printf 'Not selected %s\nPartial data %s\n' "$NOT_SELECTED" "$PARTIAL_DATA"
-
-      - name: Persist delivery receipts and minute cursors
+      - name: Persist CISD delivery receipts
         if: always() && steps.scan.outcome != 'skipped' && inputs.dry_run != true
         env:
           BOT_BRANCH: ${{ github.ref_name }}

@@ -1,0 +1,107 @@
+from datetime import date, time
+from contextlib import redirect_stderr
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from config.overlap_settings import BASES
+from run_ob_cisd_alerts import PERP_BASES, perp_tracks, scan_all, status
+from src.cash_ob_cisd import ASIAN_FEED_DELAY, cash_intraday, closed_prices, four_hour_history
+from src.cash_weekly import HONG_KONG, NEW_YORK, at, slots
+from src.ict_engine import Bar, TF_MS
+from src.ob_cisd_alerts import TRACKS
+
+
+def vendor(market, venue, day, *, omit=None):
+    start = at(day, venue.regular[0][0], venue)
+    end = at(day, venue.regular[-1][1], venue)
+    stamps = [op//1000 for op in market if op!=omit]
+    return {'timestamp':stamps,'meta':{'regularMarketTime':end//1000,
+            'tradingPeriods':[[{'start':start//1000,'end':end//1000}]]},
+            'indicators':{'quote':[{'open':[100]*len(stamps),'high':[104]*len(stamps),
+                'low':[99]*len(stamps),'close':[103]*len(stamps),'volume':[10]*len(stamps)}]}}
+
+
+class OBOperationTests(TestCase):
+    def test_legacy_send_is_blocked_in_actions(self):
+        from run_ict_overlap import main
+        with patch.dict('os.environ',{'GITHUB_ACTIONS':'true'}), redirect_stderr(StringIO()), \
+             patch('run_ict_overlap.HistoricalMarket') as market:
+            with self.assertRaises(SystemExit) as caught:
+                main(['--send'])
+        self.assertEqual(caught.exception.code,2)
+        market.assert_not_called()
+
+    def test_native_incomplete_candle_and_unobserved_contact_never_qualify(self):
+        day = date(2026,11,25)
+        market = list(slots(day,NEW_YORK,width=TF_MS['5m']))
+        cut = market[47][1]
+        price = vendor([op for op,_ in market],NEW_YORK,day)
+        fives,hours,full,fours,*_ = closed_prices(price,NEW_YORK,cut)
+        self.assertEqual(len(fives),48)
+        self.assertEqual(len(full),4)
+        self.assertEqual(fours[0][1],cut)
+        self.assertEqual(hours[-1][1],cut)
+        self.assertTrue(all(bar.timestamp<cut for bar,_ in fives))
+        price = vendor([op for op,_ in market],NEW_YORK,day,omit=market[4][0])
+        self.assertEqual(closed_prices(price,NEW_YORK,cut)[0],[])
+
+    def test_delayed_native_feed_waits_for_published_session(self):
+        day = date(2026,11,25)
+        opened = at(day,time(9,30),HONG_KONG)
+        with patch('src.cash_ob_cisd.reply') as fetch:
+            result = cash_intraday('9992.HK',Path('.'),opened+ASIAN_FEED_DELAY+TF_MS['5m']-1)
+        fetch.assert_not_called()
+        self.assertEqual(result['4h']['status'],'waiting_session')
+
+    def test_hong_kong_historical_upper_candle_matches_5m_aggregation(self):
+        day, later = date(2026,11,25), date(2026,11,26)
+        market = list(slots(day,HONG_KONG,width=TF_MS['5m']))
+        price = vendor([op for op,_ in market],HONG_KONG,day)
+        exact = closed_prices(price,HONG_KONG,market[-1][1])[3][0]
+        native = [at(day,t,HONG_KONG) for t in (time(9,30),time(10,30),time(11,30),
+                                                   time(12,30),time(13,30),time(14,30),time(15,30))]
+        hourly = four_hour_history(vendor(native,HONG_KONG,day),HONG_KONG,later)[0]
+        self.assertEqual(hourly[1],exact[1])
+        self.assertEqual(exact[1],at(day,time(14,30),HONG_KONG))
+        self.assertEqual(hourly[0].timestamp,exact[0].timestamp)
+
+    def test_daily_perp_confirmation_uses_closed_hour_and_5m_first_touch(self):
+        day = TF_MS['1d']
+        now = 30*day+TF_MS['1h']
+        instrument = {'symbol':'BTCUSDT','baseCoin':'BTC','priceMultiplier':'0.1'}
+        def frame(symbol,tf,at_time):
+            size = TF_MS[tf]
+            end = at_time//size*size
+            return [Bar(end-offset*size,100,104,99,103,10) for offset in reversed(range(1,25))]
+        market = SimpleNamespace(frame=frame,public=SimpleNamespace(frame=frame))
+        def inspect(instrument,frames,instant,*,tf,resolve_touch):
+            if tf=='1d':
+                opening = instant-TF_MS['1h']
+                self.assertEqual(resolve_touch(opening,{'lo':99,'hi':101}),opening+TF_MS['5m'])
+            return []
+        with patch('run_ob_cisd_alerts.scan_perp', side_effect=inspect) as scan:
+            result = perp_tracks(market,instrument,now)
+        self.assertEqual(result['tracks']['1d']['status'],'checked')
+        self.assertEqual(result['tracks']['1w']['status'],'waiting_close')
+        self.assertEqual([call.kwargs['tf'] for call in scan.call_args_list],['4h','1d'])
+
+    def test_all_markets_are_routed_to_three_photo_tracks(self):
+        market = SimpleNamespace(cache=Path('.'),instruments=Mock(return_value=[]))
+        chosen = [{'symbol':base+'USDT','baseCoin':base} for base in PERP_BASES]
+        def item(symbol, source):
+            return {'symbol':symbol,'source':source,'tracks':{tf:status('checked',[{'id':symbol+'/'+tf}]) for tf in TRACKS}}
+        cash = {base:item(base,'cash') for base in BASES if base not in PERP_BASES}
+        photo = Mock()
+        ledger = Mock()
+        with patch('run_ob_cisd_alerts.select_instruments',return_value=chosen), \
+             patch('run_ob_cisd_alerts.scan_cash_setups',return_value=cash), \
+             patch('run_ob_cisd_alerts.perp_tracks',side_effect=lambda _,instrument,now:item(instrument['symbol'],'bitget')), \
+             patch('run_ob_cisd_alerts.deliver_ob_photos',return_value={'sent':29}) as deliver:
+            report = scan_all(market,ledger,photo,0,Path('.'))
+        self.assertEqual(report['strategy'],'ob_cisd_only')
+        self.assertEqual(set(report['markets']),set(BASES))
+        self.assertEqual([call.kwargs['tf'] for call in deliver.call_args_list],list(TRACKS))
+        self.assertTrue(all(len(call.args[0])==29 and call.args[2] is photo for call in deliver.call_args_list))
