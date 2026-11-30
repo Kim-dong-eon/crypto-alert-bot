@@ -5,11 +5,35 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from src.ict_engine import Bar, TF_MS
-from src.ob_cisd_alerts import pullback
-from src.weekly_ob_delivery import RECEIPTS, deliver_weekly, first_touch, weekly_events
+from src.ob_cisd_alerts import pullback, scan_perp
+from src.watchlist_photo import watch_caption
+from src.weekly_ob_delivery import RECEIPTS, deliver_ob_photos, first_touch, ob_status, weekly_events
 
 
 class WeeklyOBTests(TestCase):
+    def test_four_hour_photo_waits_for_closed_five_minute_confirmation(self):
+        four, five = TF_MS['4h'], TF_MS['5m']
+        instrument = {'baseCoin':'BTC', 'symbol':'BTCUSDT', 'priceMultiplier':'0.1'}
+        zone = {'lo':100, 'hi':101, 'side':1, 'boundary':99.6, 'formed':four,
+                'formation':{'pivot':103}}
+        upper = [Bar(0, 100, 104, 99.6, 103, 10), Bar(four, 103, 107, 102, 105, 10)]
+        lower = [Bar(four+i*five, 104, 105, 103, 104, 10) for i in range(48)]
+        lower.extend((Bar(2*four, 104, 105, 100.1, 100.5, 10),
+                      Bar(2*four+five, 100.5, 104.5, 100.3, 104.4, 10),
+                      Bar(2*four+2*five, 104.4, 105, 104.1, 104.8, 10)))
+        frames = {'4h':upper, '5m':lower}
+        close = 2*four + 3*five
+        self.assertEqual(ob_status(instrument, frames, close, '4h'), 'checked')
+        self.assertEqual(ob_status(instrument, {'4h':upper, '5m':lower[:-1]}, close, '4h'), 'data_unavailable')
+        self.assertEqual(ob_status({**instrument,'baseCoin':'AMZN'}, frames, close, '4h'), 'outside_scope')
+        with patch('src.ob_cisd_alerts.upper_zones', return_value=[zone]):
+            self.assertEqual(scan_perp(instrument, frames, close-1), [])
+            [event] = scan_perp(instrument, frames, close)
+        self.assertEqual(event['stamp'], close)
+        self.assertEqual(event['zone']['plan'], {'entry':104.8, 'stop':99.5, 'target':120.7})
+        self.assertIn('[4시간봉→5분봉]', watch_caption(event))
+        self.assertIn('참고가 기준 3R 120.7', watch_caption(event))
+
     def test_pullback_needs_its_own_close_and_calculates_structural_risk(self):
         four = TF_MS['4h']
         history = [(Bar(i*four, *values, 10), (i+1)*four)
@@ -57,15 +81,30 @@ class WeeklyOBTests(TestCase):
         with TemporaryDirectory() as tmp, patch('src.watchlist_photo.render_watch_photo',
                                                  side_effect=lambda event, path, **kwargs: path), \
                 patch('src.watchlist_photo.watch_caption', return_value='근거 두 줄'):
-            dry_run = deliver_weekly([event], ledger, None, 60_000, Path(tmp), preview=True)
+            dry_run = deliver_ob_photos([event], ledger, None, 60_000, Path(tmp), preview=True)
             self.assertEqual(dry_run['previewed'], 1)
             self.assertEqual(ledger.state, {})
-            self.assertEqual(deliver_weekly([event], ledger, send, 60_000, tmp)['sent'], 1)
-            self.assertEqual(deliver_weekly([event], ledger, send, 120_000, tmp)['sent'], 0)
+            self.assertEqual(deliver_ob_photos([event], ledger, send, 60_000, tmp)['sent'], 1)
+            self.assertEqual(deliver_ob_photos([event], ledger, send, 120_000, tmp)['sent'], 0)
         self.assertEqual(ledger.state[RECEIPTS][event['id']]['outcome'], 'confirmed')
         send.assert_called_once()
         self.assertEqual(len(send.call_args.args[0]), 1)
         self.assertEqual(send.call_args.args[0][0][1], '근거 두 줄')
+
+    def test_four_hour_and_weekly_photos_use_separate_delivery_records(self):
+        ledger = SimpleNamespace(state={}, save=Mock())
+        send = Mock(return_value=True)
+        weekly = {'id':'weekly:BTC:1', 'symbol':'BTCUSDT.P', 'stamp':60_000}
+        shorter = {**weekly, 'id':'four-hour:BTC:1'}
+        with TemporaryDirectory() as tmp, patch('src.watchlist_photo.render_watch_photo',
+                                                 side_effect=lambda event, path, **kwargs: path), \
+                patch('src.watchlist_photo.watch_caption', return_value='entry'):
+            self.assertEqual(deliver_ob_photos([weekly], ledger, send, 60_000, tmp)['sent'], 1)
+            self.assertEqual(deliver_ob_photos([shorter], ledger, send, 60_000, tmp, tf='4h')['sent'], 1)
+            self.assertEqual(deliver_ob_photos([shorter], ledger, send, 120_000, tmp, tf='4h')['sent'], 0)
+        self.assertEqual(set(ledger.state[RECEIPTS]), {weekly['id']})
+        self.assertEqual(set(ledger.state['four_hour_ob_cisd_receipts']), {shorter['id']})
+        self.assertNotEqual(send.call_args_list[0].args[0][0][0], send.call_args_list[1].args[0][0][0])
 
     def test_uncertain_upload_is_not_sent_twice(self):
         ledger = SimpleNamespace(state={}, save=Mock())
@@ -74,7 +113,7 @@ class WeeklyOBTests(TestCase):
         with TemporaryDirectory() as tmp, patch('src.watchlist_photo.render_watch_photo',
                                                  side_effect=lambda event, path, **kwargs: path), \
                 patch('src.watchlist_photo.watch_caption', return_value='근거 두 줄'):
-            self.assertEqual(deliver_weekly([event], ledger, send, 60_000, tmp)['uncertain'], 1)
-            self.assertEqual(deliver_weekly([event], ledger, send, 120_000, tmp)['sent'], 0)
+            self.assertEqual(deliver_ob_photos([event], ledger, send, 60_000, tmp)['uncertain'], 1)
+            self.assertEqual(deliver_ob_photos([event], ledger, send, 120_000, tmp)['sent'], 0)
         self.assertEqual(ledger.state[RECEIPTS][event['id']]['outcome'], 'unknown')
         send.assert_called_once()

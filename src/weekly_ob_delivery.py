@@ -1,15 +1,16 @@
-"""Weekly OB observations on the normal Bitget scan and Telegram photo route."""
+"""Closed-bar OB checks on Bitget and Telegram photo delivery."""
 
 from pathlib import Path
 
 from config.overlap_settings import CRYPTO_BASES, DIVERSIFIER_BASES
 from src.ict_engine import TF_MS, closed_bars, frame_open
-from src.ob_cisd_alerts import NOTICE_AGE, enters, scan_perp
+from src.ob_cisd_alerts import NOTICE_AGE, TRACKS, enters, scan_perp
 
 BASES = frozenset((*CRYPTO_BASES, *DIVERSIFIER_BASES))
 FOUR = TF_MS['4h']
 FIVE = TF_MS['5m']
 RECEIPTS = 'weekly_ob_cisd_receipts'
+PHOTO_TRACKS = {'1w': (RECEIPTS, 'weekly_ob'), '4h': ('four_hour_ob_cisd_receipts', 'four_hour_ob')}
 
 
 def first_touch(market, symbol, cached, start, zone):
@@ -25,19 +26,20 @@ def first_touch(market, symbol, cached, start, zone):
     return next((b.timestamp + FIVE for b in bars if b.volume > 0 and enters(b, zone)), None)
 
 
-def weekly_status(instrument, frames, now):
+def ob_status(instrument, frames, now, tf):
     if instrument.get('baseCoin') not in BASES:
         return 'outside_scope'
-    if now - frame_open(now, '4h') >= NOTICE_AGE:
+    lower, _ = TRACKS[tf]
+    if now - frame_open(now, lower) >= NOTICE_AGE:
         return 'waiting_close'
-    for tf in ('1w', '4h'):
-        if not frames.get(tf) or frames[tf][-1].timestamp + TF_MS[tf] != frame_open(now, tf):
+    for frame in (tf, lower):
+        if not frames.get(frame) or frames[frame][-1].timestamp + TF_MS[frame] != frame_open(now, frame):
             return 'data_unavailable'
     return 'checked'
 
 
 def weekly_events(market, instrument, frames, now):
-    if weekly_status(instrument, frames, now) != 'checked':
+    if ob_status(instrument, frames, now, '1w') != 'checked':
         return []
     symbol = instrument['symbol']
     cached = frames.get('5m', ())
@@ -45,25 +47,26 @@ def weekly_events(market, instrument, frames, now):
                      resolve_touch=lambda start, zone: first_touch(market, symbol, cached, start, zone))
 
 
-def deliver_weekly(events, ledger, send_images, now, folder, *, preview=False):
+def deliver_ob_photos(events, ledger, send_images, now, folder, *, tf='1w', preview=False):
     """Record an attempt before upload so a timeout cannot cause a duplicate."""
     counts = {'sent': 0, 'failed': 0, 'uncertain': 0, 'previewed': 0}
     if not events or (send_images is None and not preview):
         return counts
     from src.watchlist_photo import render_watch_photo, watch_caption
 
-    receipts = ledger.state.get(RECEIPTS, {})
+    receipt_key, filename_tag = PHOTO_TRACKS[tf]
+    receipts = ledger.state.get(receipt_key, {})
     for event in events:
         key = event['id']
         expiry = event.get('expires', event['stamp'] + NOTICE_AGE)
         if not event['stamp'] <= now < expiry or (send_images is not None and key in receipts):
             continue
         symbol = event['symbol'].removesuffix('.P')
-        file = Path(folder) / f'{symbol}_weekly_ob_{event["stamp"]}.png'
+        file = Path(folder) / f'{symbol}_{filename_tag}_{event["stamp"]}.png'
         try:
             path = render_watch_photo(event, file, preview=send_images is None)
         except (OSError, TypeError, ValueError) as error:
-            print(f'{symbol} 주봉 차트 생성 실패 ({type(error).__name__})', flush=True)
+            print(f'{symbol} {tf} OB 차트 생성 실패 ({type(error).__name__})', flush=True)
             counts['failed'] += 1
             continue
         if send_images is None:
@@ -72,7 +75,7 @@ def deliver_weekly(events, ledger, send_images, now, folder, *, preview=False):
 
         receipts = {k: r for k, r in receipts.items() if now < r.get('expires', r['stamp'] + NOTICE_AGE)}
         receipts[key] = {'stamp': event['stamp'], 'expires': expiry, 'outcome': 'attempted'}
-        ledger.state[RECEIPTS] = receipts
+        ledger.state[receipt_key] = receipts
         ledger.save()
         try:
             sent = send_images([(path, watch_caption(event))]) is True

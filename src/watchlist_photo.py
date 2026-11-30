@@ -60,7 +60,7 @@ def watch_caption(market):
         plan = zone['plan']
         return (f"[{TF[upper]}→{TF[lower]}] {market['symbol']} · {side} 진입 검토\n"
                 f"진입 참고 {price(market, plan['entry'])} · 손절 {price(market, plan['stop'])} · "
-                f"3R {price(market, plan['target'])} {market['unit']}\n"
+                f"참고가 기준 3R {price(market, plan['target'])} {market['unit']}\n"
                 f"OB 첫 복귀 → CISD → {edge} {reaction} · {stamp(zone['confirmed'])} KST 마감")
     if zone['stage'] == 'confirmed':
         return f"{reason}\n첫 접촉 뒤 {TF[lower]} CISD 마감 · 거래량은 직전 20봉 평균의 {zone['volume']:.2f}배"
