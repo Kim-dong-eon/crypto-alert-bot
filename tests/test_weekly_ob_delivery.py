@@ -15,7 +15,7 @@ class WeeklyOBTests(TestCase):
         four, five = TF_MS['4h'], TF_MS['5m']
         instrument = {'baseCoin':'BTC', 'symbol':'BTCUSDT', 'priceMultiplier':'0.1'}
         zone = {'lo':100, 'hi':101, 'side':1, 'boundary':99.6, 'formed':four,
-                'formation':{'pivot':103}}
+                'formation':{'pivot':103, 'breakoutVolume':1.25}}
         upper = [Bar(0, 100, 104, 99.6, 103, 10), Bar(four, 103, 107, 102, 105, 10)]
         lower = [Bar(four+i*five, 104, 105, 103, 104, 10) for i in range(48)]
         lower.extend((Bar(2*four, 104, 105, 100.1, 100.5, 10),
@@ -33,6 +33,7 @@ class WeeklyOBTests(TestCase):
         self.assertEqual(event['zone']['plan'], {'entry':104.8, 'stop':99.5, 'target':120.7})
         self.assertIn('[4시간봉→5분봉]', watch_caption(event))
         self.assertIn('참고가 기준 3R 120.7', watch_caption(event))
+        self.assertIn('4시간봉 돌파 거래량 1.25배 · 기준 1.20배', watch_caption(event))
 
     def test_pullback_needs_its_own_close_and_calculates_structural_risk(self):
         four = TF_MS['4h']

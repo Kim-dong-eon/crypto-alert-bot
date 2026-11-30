@@ -3,21 +3,45 @@
 from bisect import bisect_left
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
-from src.ict_engine import TF_MS
+from src.ict_engine import Swing, TF_MS
 from src.ict_swings import ConfirmedSwings
 from src.structure_review import turns
 
 MINUTE = 60_000
 NOTICE_AGE = 12 * MINUTE
+FOUR_HOUR_ATR = 1.5
+FOUR_HOUR_BREAKOUT_VOLUME = 1.2
 TRACKS = {'4h': ('5m', 2 * TF_MS['1h']), '1d': ('1h', 48 * TF_MS['1h']),
           '1w': ('4h', TF_MS['1w'])}
 
 
+def four_hour_turns(rows):
+    closes = {bar.timestamp: closed for bar, closed in rows}
+    return turns([bar for bar, _ in rows], FOUR_HOUR_ATR, 0, close_times=closes)
+
+
+def known_swings(rows, tf):
+    if tf != '4h':
+        swings = ConfirmedSwings(tf)
+        for bar, _ in rows:
+            yield swings.last_high, swings.last_low
+            swings.confirm(bar)
+        return
+    points = iter(four_hour_turns(rows))
+    point = next(points, None)
+    latest = {}
+    for bar, _ in rows:
+        while point is not None and point['confirmed_at'] <= bar.timestamp:
+            origin = rows[point['index']][0].timestamp
+            latest[point['kind']] = Swing(point['kind'], point['price'], origin, point['confirmed_at'])
+            point = next(points, None)
+        yield latest.get('high'), latest.get('low')
+
+
 def upper_zones(rows, tf):
-    swings = ConfirmedSwings(tf)
     broken, used = set(), set()
-    for i, (bar, closed) in enumerate(rows):
-        for side, swing in ((1, swings.last_high), (-1, swings.last_low)):
+    for i, ((bar, closed), (high, low)) in enumerate(zip(rows, known_swings(rows, tf))):
+        for side, swing in ((1, high), (-1, low)):
             if (swing is None or (side, swing.origin) in broken
                     or bar.timestamp - swing.origin >= 240 * TF_MS[tf]
                     or side * (bar.close - swing.price) <= 0):
@@ -28,18 +52,25 @@ def upper_zones(rows, tf):
             typical = sum(abs(b.close - b.open) for b, _ in rows[i-20:i]) / 20
             if typical <= 0 or side * (bar.close - bar.open) < 1.5 * typical:
                 continue
+            volume_ratio = None
+            if tf == '4h':
+                average_volume = sum(b.volume for b, _ in rows[i-20:i]) / 20
+                if average_volume <= 0 or bar.volume / average_volume < FOUR_HOUR_BREAKOUT_VOLUME:
+                    continue
+                volume_ratio = bar.volume / average_volume
             origin = next((b for b, _ in reversed(rows[max(0, i-12):i])
                            if side * (b.close - b.open) < 0), None)
             if origin is None or (side, origin.timestamp) in used:
                 continue
             used.add((side, origin.timestamp))
             lo, hi = sorted((origin.open, origin.close))
+            evidence = {'origin': origin.timestamp, 'breakOpen': bar.timestamp, 'pivot': swing.price,
+                        'breakClose': bar.close, 'multiple': abs(bar.close - bar.open) / typical}
+            if volume_ratio is not None:
+                evidence['breakoutVolume'] = volume_ratio
             yield {'lo': lo, 'hi': hi, 'side': side, 'formed': closed,
                    'boundary': origin.low if side == 1 else origin.high,
-                   'formation': {'origin': origin.timestamp, 'breakOpen': bar.timestamp,
-                                 'pivot': swing.price, 'breakClose': bar.close,
-                                 'multiple': abs(bar.close - bar.open) / typical}}
-        swings.confirm(bar)
+                   'formation': evidence}
 
 
 def cisd_level(rows, i, side):
@@ -139,9 +170,7 @@ def price_panel(rows, tf, limit):
 def four_hour_panel(upper, lower, closed, session=None):
     """Build a display-only snapshot from five-minute candles already closed."""
     panel = price_panel(upper, '4h', 42)
-    bars = [bar for bar, _ in upper]
-    panel['swings'] = [(bars[p['index']].timestamp, p['price'])
-                       for p in turns(bars, 1.5, 0, '4h')]
+    panel['swings'] = [(upper[p['index']][0].timestamp, p['price']) for p in four_hour_turns(upper)]
     if panel['stamp'] == closed:
         return panel
     five = TF_MS['5m']

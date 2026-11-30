@@ -11,7 +11,7 @@ from run_ob_cisd_alerts import PERP_BASES, perp_tracks, scan_all, status
 from src.cash_ob_cisd import ASIAN_FEED_DELAY, cash_intraday, closed_prices, four_hour_history
 from src.cash_weekly import HONG_KONG, NEW_YORK, at, slots
 from src.ict_engine import Bar, TF_MS
-from src.ob_cisd_alerts import TRACKS, four_hour_panel
+from src.ob_cisd_alerts import TRACKS, four_hour_panel, upper_zones
 
 
 def vendor(market, venue, day, *, omit=None):
@@ -25,6 +25,23 @@ def vendor(market, venue, day, *, omit=None):
 
 
 class OBOperationTests(TestCase):
+    def test_four_hour_atr_pivot_and_inclusive_breakout_volume(self):
+        four = TF_MS['4h']
+        candles = [(100, 100.5, 99.7, 100.2, 100)] * 20
+        candles.extend(((100.2,104,100.1,103.8,100), (102,102.4,100.0,101,100)))
+        def series(width, volume):
+            values = [*candles, (100.8,105,100.6,104.5,volume)]
+            return [(Bar(i*width,*bar), (i+1)*width) for i, bar in enumerate(values)]
+
+        self.assertEqual(list(upper_zones(series(four,120)[:-1], '4h')), [])
+        self.assertEqual(list(upper_zones(series(four,119.99), '4h')), [])
+        [zone] = list(upper_zones(series(four,120), '4h'))
+        self.assertEqual((zone['formed'], zone['formation']['pivot'], zone['formation']['breakoutVolume']),
+                         (23*four, 104, 1.2))
+        for tf in ('1d','1w'):
+            [existing] = list(upper_zones(series(TF_MS[tf], 100), tf))
+            self.assertNotIn('breakoutVolume', existing['formation'])
+
     def test_four_hour_picture_uses_only_known_fives_and_does_not_move_last_close(self):
         size, five = TF_MS['4h'], TF_MS['5m']
         upper = [(Bar(0,100,106,95,102,10),size)]

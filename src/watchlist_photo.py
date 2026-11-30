@@ -9,6 +9,7 @@ from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 from src.overlap_charts import configure_font
+from src.ob_cisd_alerts import FOUR_HOUR_BREAKOUT_VOLUME
 
 
 KST = timezone(timedelta(hours=9))
@@ -58,10 +59,13 @@ def watch_caption(market):
         edge = price(market, zone['cisdLevel'])
         side, reaction = ('롱·매수', '위에서 눌림을 지킴') if zone['side'] == 1 else ('숏·매도', '아래에서 반등이 막힘')
         plan = zone['plan']
+        volume = evidence.get('breakoutVolume')
+        volume_line = (f"4시간봉 돌파 거래량 {volume:.2f}배 · 기준 {FOUR_HOUR_BREAKOUT_VOLUME:.2f}배\n"
+                       if volume is not None else '')
         return (f"[{TF[upper]}→{TF[lower]}] {market['symbol']} · {side} 진입 검토\n"
                 f"진입 참고 {price(market, plan['entry'])} · 손절 {price(market, plan['stop'])} · "
                 f"참고가 기준 3R {price(market, plan['target'])} {market['unit']}\n"
-                f"OB 첫 복귀 → CISD → {edge} {reaction} · {stamp(zone['confirmed'])} KST 마감")
+                f"{volume_line}OB 첫 복귀 → CISD → {edge} {reaction} · {stamp(zone['confirmed'])} KST 마감")
     if zone['stage'] == 'confirmed':
         return f"{reason}\n첫 접촉 뒤 {TF[lower]} CISD 마감 · 거래량은 직전 20봉 평균의 {zone['volume']:.2f}배"
     return f"{reason}\n{next_check(zone, lower)}"
@@ -236,8 +240,10 @@ def render_watch_photo(market, path, *, preview=False):
         text(.67, .337, price(market, evidence['pivot']), 16, fontweight='bold')
         text(.67, .294, '돌파봉 마감가', 10, MUTED)
         text(.67, .265, price(market, evidence['breakClose']), 16, fontweight='bold')
-        text(.67, .222, '돌파봉 몸통 크기', 10, MUTED)
-        text(.67, .195, f"20봉 평균의 {evidence['multiple']:.2f}배", 11, BLUE)
+        volume = evidence.get('breakoutVolume')
+        label, multiple = ('돌파봉 거래량', volume) if volume is not None else ('돌파봉 몸통 크기', evidence['multiple'])
+        text(.67, .222, label, 10, MUTED)
+        text(.67, .195, f"20봉 평균의 {multiple:.2f}배", 11, BLUE)
     else:
         text(.67, .339, '확정 고점·저점 돌파 후\n오더블록 구간을\n다시 관찰합니다.', 11, MUTED, linespacing=1.55)
 
