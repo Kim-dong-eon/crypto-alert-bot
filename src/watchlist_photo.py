@@ -68,7 +68,8 @@ def watch_caption(market):
 
 
 def draw_chart(ax, panel, market, overview):
-    bars = panel['bars']
+    partial = panel.get('partial') if overview else None
+    bars = [*panel['bars'], partial] if partial else panel['bars']
     zone = market['zone']
     closes = [bar[1] for bar in bars]
     openings = {bar[0]: index for index, bar in enumerate(bars)}
@@ -83,7 +84,8 @@ def draw_chart(ax, panel, market, overview):
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: price(market, value)))
     ticks = [0, count // 2, count - 1] if overview else [0, count - 1]
-    ax.set_xticks(ticks, [stamp(closes[index], not overview) for index in ticks])
+    ax.set_xticks(ticks, [stamp(closes[index], not overview or (partial and index == count-1))
+                          for index in ticks])
 
     low = min(row[4] for row in bars)
     high = max(row[3] for row in bars)
@@ -114,12 +116,19 @@ def draw_chart(ax, panel, market, overview):
             ax.axhline(zone['cisdLevel'], color=CYAN, linewidth=.85, linestyle=(0, (4, 4)), alpha=.8)
     for index, (_, _, op, hi, lo, cl) in enumerate(bars):
         ink = UP if cl >= op else DOWN
+        height = max(abs(op - cl), spread * .003)
+        if partial and index == count-1:
+            ax.axvspan(index-.48,index+.48,color=GOLD,alpha=.10,zorder=1)
+            ax.vlines(index,lo,hi,color=GOLD,linewidth=1.2,linestyles='--',zorder=4)
+            ax.add_patch(Rectangle((index-.29,min(op,cl)),.58,height,facecolor='none',
+                                   edgecolor=GOLD,linewidth=1.2,linestyle='--',zorder=5))
+            continue
         ax.vlines(index, lo, hi, color=ink, linewidth=.8, zorder=3)
-        ax.add_patch(Rectangle((index - .29, min(op, cl)), .58, max(abs(op - cl), spread * .003),
+        ax.add_patch(Rectangle((index - .29, min(op, cl)), .58, height,
                                facecolor=ink, edgecolor='none', zorder=4))
     swings = [(openings[t], value) for t, value in panel['swings'] if t in openings]
     if len(swings) > 1:
-        ax.plot(*zip(*swings), color=CYAN, linewidth=.9, alpha=.52, zorder=5)
+        ax.plot(*zip(*swings), color=CYAN, linewidth=1.25, marker='o', markersize=2.4, alpha=.84, zorder=5)
 
     def mark(index, label, ink, level=0):
         if index is None:
@@ -135,6 +144,12 @@ def draw_chart(ax, panel, market, overview):
         origin, broke = openings.get(evidence['origin']), openings.get(evidence['breakOpen'])
         mark(origin, 'OB 봉', GOLD)
         mark(broke, '구간 확정', BLUE, int(origin is not None and broke is not None and abs(broke - origin) < count * .19))
+        if panel['tf'] == '4h' and ax.get_ylim()[0] <= evidence['pivot'] <= ax.get_ylim()[1]:
+            ax.axhline(evidence['pivot'], color=BLUE, linewidth=.8, linestyle=':', alpha=.75)
+            label = '판정 고점' if zone['side'] == 1 else '판정 저점'
+            ax.text(.014,evidence['pivot'],f"{label} {price(market, evidence['pivot'])}",
+                    transform=ax.get_yaxis_transform(),color=BLUE,fontsize=8.2,va='bottom',
+                    bbox={'facecolor':PANEL,'edgecolor':'none','pad':1},zorder=6)
     if have_zone and not overview:
         marks = [(zone['touch'], '첫 접촉', GOLD), (zone['signal'], 'CISD', CYAN)]
         if zone.get('confirmed'):
@@ -143,6 +158,10 @@ def draw_chart(ax, panel, market, overview):
             if moment is not None:
                 at = next((i for i, row in enumerate(bars) if row[0] < moment <= row[1]), None)
                 mark(at, label, ink, level)
+                if label == '첫 접촉' and at is not None:
+                    bar = bars[at]
+                    touched = bar[5] if zone['lo'] <= bar[5] <= zone['hi'] else bar[3 if zone['side']==-1 else 4]
+                    ax.scatter(at,touched,s=33,facecolor=GOLD,edgecolor=BG,linewidth=.75,zorder=9)
         if zone.get('plan') and zone['confirmed'] in closes:
             index = closes.index(zone['confirmed'])
             reference = zone['plan']['entry']
@@ -194,7 +213,13 @@ def render_watch_photo(market, path, *, preview=False):
              21, fontweight='bold')
 
     text(.05, .755, f"전체 흐름 · {TF[upper['tf']]}", 16, fontweight='bold')
-    text(.95, .755, '마감 ' + stamp(upper['stamp']), 10, MUTED, ha='right')
+    if upper.get('partial'):
+        text(.95, .755, f"마감 {stamp(upper['stamp'])} · 진행 {stamp(upper['partial'][1])}",
+             9.2, GOLD, ha='right')
+    else:
+        text(.95, .755, '마감 ' + stamp(upper['stamp']), 10, MUTED, ha='right')
+    if upper.get('swings'):
+        text(.062,.738,'하늘색 · 1.5 ATR 확정 파동',8.3,CYAN)
     draw_chart(fig.add_axes([.058, .492, .803, .238]), upper, market, True)
 
     text(.05, .433, f"확대 · {TF[lower['tf']]}", 16, fontweight='bold')

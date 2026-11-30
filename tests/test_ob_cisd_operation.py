@@ -11,7 +11,7 @@ from run_ob_cisd_alerts import PERP_BASES, perp_tracks, scan_all, status
 from src.cash_ob_cisd import ASIAN_FEED_DELAY, cash_intraday, closed_prices, four_hour_history
 from src.cash_weekly import HONG_KONG, NEW_YORK, at, slots
 from src.ict_engine import Bar, TF_MS
-from src.ob_cisd_alerts import TRACKS
+from src.ob_cisd_alerts import TRACKS, four_hour_panel
 
 
 def vendor(market, venue, day, *, omit=None):
@@ -25,6 +25,31 @@ def vendor(market, venue, day, *, omit=None):
 
 
 class OBOperationTests(TestCase):
+    def test_four_hour_picture_uses_only_known_fives_and_does_not_move_last_close(self):
+        size, five = TF_MS['4h'], TF_MS['5m']
+        upper = [(Bar(0,100,106,95,102,10),size)]
+        lower = [
+            (Bar(size,102,104,101,103,1),size+five),
+            (Bar(size+five,103,108,98,107,1),size+2*five),
+            (Bar(size+2*five,107,150,94,130,1),size+3*five),
+        ]
+        at_close = size+2*five
+        panel = four_hour_panel(upper,lower,at_close)
+        self.assertEqual(panel['partial'],[size,at_close,102,108,98,107])
+        self.assertEqual(panel['stamp'],size)
+        self.assertEqual(len(panel['bars']),1)
+        self.assertNotIn('partial',four_hour_panel(upper,lower[1:],at_close))
+        self.assertNotIn('partial',four_hour_panel(upper,lower,size))
+
+    def test_four_hour_picture_respects_a_native_market_lunch_break(self):
+        five = TF_MS['5m']
+        upper = [(Bar(0,100,106,95,102,10),five)]
+        slots = [(3*five,4*five),(6*five,7*five),(7*five,8*five)]
+        lower = [(Bar(op,100,108,99,105,1),end) for op,end in slots]
+        panel = four_hour_panel(upper,lower,7*five,slots)
+        self.assertEqual(panel['partial'],[3*five,7*five,100,108,99,105])
+        self.assertNotIn('partial',four_hour_panel(upper,lower[1:],7*five,slots))
+
     def test_legacy_send_is_blocked_in_actions(self):
         from run_ict_overlap import main
         with patch.dict('os.environ',{'GITHUB_ACTIONS':'true'}), redirect_stderr(StringIO()), \

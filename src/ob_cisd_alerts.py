@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 from src.ict_engine import TF_MS
 from src.ict_swings import ConfirmedSwings
+from src.structure_review import turns
 
 MINUTE = 60_000
 NOTICE_AGE = 12 * MINUTE
@@ -135,9 +136,36 @@ def price_panel(rows, tf, limit):
             'bars': [[b.timestamp, closed, b.open, b.high, b.low, b.close] for b, closed in rows[-limit:]]}
 
 
+def four_hour_panel(upper, lower, closed, session=None):
+    """Build a display-only snapshot from five-minute candles already closed."""
+    panel = price_panel(upper, '4h', 42)
+    bars = [bar for bar, _ in upper]
+    panel['swings'] = [(bars[p['index']].timestamp, p['price'])
+                       for p in turns(bars, 1.5, 0, '4h')]
+    if panel['stamp'] == closed:
+        return panel
+    five = TF_MS['5m']
+    if session is None:
+        opening = closed // TF_MS['4h'] * TF_MS['4h']
+        expected = [(op, op + five) for op in range(opening, closed, five)]
+    else:
+        expected = next((session[i:i+48] for i in range(0, len(session), 48)
+                         if session[i][0] < closed <= session[min(i+47, len(session)-1)][1]), [])
+        expected = [(op, end) for op, end in expected if end <= closed]
+    if not expected or expected[-1][1] != closed or expected[0][0] < panel['stamp']:
+        return panel
+    prices = {(bar.timestamp, end): bar for bar, end in lower}
+    if any(slot not in prices for slot in expected):
+        return panel
+    pieces = [prices[slot] for slot in expected]
+    panel['partial'] = [pieces[0].timestamp, closed, pieces[0].open,
+                        max(bar.high for bar in pieces), min(bar.low for bar in pieces), pieces[-1].close]
+    return panel
+
+
 def scan_ob_cisd(symbol, upper, lower, tf, now, *, source, unit, digits, increment=None,
                  long_only=False, resolve_touch=None, full_starts=None, prehistory=None,
-                 notice_age=NOTICE_AGE, history_start=None):
+                 notice_age=NOTICE_AGE, history_start=None, chart_session=None):
     """Examine only known candles. Each row carries its actual close time."""
     low_tf, window = TRACKS[tf]
     if not upper or not lower or not 0 <= now - lower[-1][1] < notice_age:
@@ -176,10 +204,12 @@ def scan_ob_cisd(symbol, upper, lower, tf, now, *, source, unit, digits, increme
             continue
         upper_chart = [row for row in upper if row[1] <= closed]
         lower_chart = [row for row in lower if row[1] <= closed]
+        overview = (four_hour_panel(upper_chart, lower_chart, closed, chart_session)
+                    if tf == '4h' else price_panel(upper_chart, tf, 42))
         events[closed] = {'id': f'{source}:{symbol}:{tf}:{closed}', 'symbol': symbol,
                           'source': source, 'unit': unit, 'decimal': digits, 'stamp': closed,
                           'price': checked['plan']['entry'], 'zone': checked, 'expires': closed + notice_age,
-                          'charts': [price_panel(upper_chart, tf, 42), price_panel(lower_chart, low_tf, 30)]}
+                          'charts': [overview, price_panel(lower_chart, low_tf, 30)]}
     return list(events.values())
 
 

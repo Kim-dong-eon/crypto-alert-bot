@@ -161,7 +161,7 @@ def cash_intraday(ticker, cache, now):
                 result['4h']['status'] = 'warming_up'
             else:
                 events = scan_ob_cisd(ticker,upper[-240:],fives,'4h',now,
-                                      history_start=fives[0][0].timestamp, **shared)
+                                      history_start=fives[0][0].timestamp, chart_session=market, **shared)
                 result['4h'] = {'status':'checked','events':events}
         except (OSError, requests.RequestException, ValueError, KeyError, TypeError, IndexError) as error:
             result['4h'] = {'status':'data_unavailable','events':[],'error':type(error).__name__}
