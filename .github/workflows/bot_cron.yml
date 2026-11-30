@@ -93,7 +93,7 @@ jobs:
 
       - name: Verify pullback alerts, delivery locks and charts
         if: inputs.dry_run
-        run: python -m unittest tests.test_ict_overlap tests.test_overlap_charts tests.test_overlap_structure tests.test_common_listings tests.test_overlap_diversification tests.test_overlap_status tests.test_structure_review tests.test_structure_alerts tests.test_overlap_entry tests.test_anchored_overlap tests.test_pullback_alerts tests.test_staircase_rules tests.test_star_alerts tests.test_star_retests tests.test_unified_alerts tests.test_alert_confluence tests.test_alert_presentation tests.test_live_weekly tests.test_formation_map tests.test_weekly_ob_delivery -q
+        run: python -m unittest tests.test_ict_overlap tests.test_overlap_charts tests.test_overlap_structure tests.test_common_listings tests.test_overlap_diversification tests.test_overlap_status tests.test_structure_review tests.test_structure_alerts tests.test_overlap_entry tests.test_anchored_overlap tests.test_pullback_alerts tests.test_staircase_rules tests.test_star_alerts tests.test_star_retests tests.test_unified_alerts tests.test_alert_confluence tests.test_alert_presentation tests.test_live_weekly tests.test_formation_map tests.test_weekly_ob_delivery tests.test_cash_weekly -q
 
       - name: Restore closed-candle cache
         id: candles
@@ -142,7 +142,7 @@ jobs:
         if: always() && steps.scan.outcome != 'skipped'
         run: python -m src.alert_coverage runtime/ict_overlap/actions.json
 
-      - name: "Coverage · scanned ${{ steps.alert_coverage.outputs.scanned }}/${{ steps.alert_coverage.outputs.configured }} · issues ${{ steps.alert_coverage.outputs.incomplete }} · weekly ${{ steps.alert_coverage.outputs.weekly_selected }} · waiting ${{ steps.alert_coverage.outputs.weekly_waiting }}"
+      - name: "Coverage · scanned ${{ steps.alert_coverage.outputs.scanned }}/${{ steps.alert_coverage.outputs.configured }} · issues ${{ steps.alert_coverage.outputs.incomplete }} · weekly ${{ steps.alert_coverage.outputs.weekly_selected }} · cash ${{ steps.alert_coverage.outputs.weekly_cash }} · waiting ${{ steps.alert_coverage.outputs.weekly_waiting }}"
         if: always() && steps.alert_coverage.outcome == 'success'
         env:
           NOT_SELECTED: ${{ steps.alert_coverage.outputs.missing }}
