@@ -1,0 +1,89 @@
+name: Verify native weekly alert inputs
+
+on:
+  push:
+    branches: ['codex/weekly-native-probe-20261130-5500']
+    paths: ['.github/workflows/verify_native_weekly.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install quote client
+        run: python -m pip install --disable-pip-version-check 'requests>=2.32,<3'
+      - name: Validate native inputs for every cash symbol
+        id: native
+        run: |
+          python - <<'PY'
+          import os
+          import tempfile
+          import time
+          from collections import Counter
+          from config.overlap_settings import BASES
+          from src.cash_weekly import CASH_BASES, scan_cash_markets
+
+          with tempfile.TemporaryDirectory() as cache:
+              rows = scan_cash_markets(BASES, cache, int(time.time()*1000), verify=True)
+          assert set(rows) == CASH_BASES
+          states = Counter(row["status"] for row in rows.values())
+          warm = ", ".join(f'{base}:{row["weeks"]}/21' for base, row in rows.items() if row["status"]=="warming_up") or "none"
+          failed = ", ".join(base for base, row in rows.items() if row["status"]=="data_unavailable") or "none"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, value in (("ready",states["verified"]),("total",len(rows)),("warm",warm),("failure",failed)):
+                  out.write(f"{key}={value}\n")
+          for base, row in rows.items():
+              print(base, row["symbol"], row["status"], row.get("weeks"), row.get("four_hour_bars"))
+          PY
+      - name: "Native coverage · ready ${{ steps.native.outputs.ready }}/${{ steps.native.outputs.total }} · history ${{ steps.native.outputs.warm }} · unavailable ${{ steps.native.outputs.failure }}"
+        run: 'true'
+      - name: Read the actual production alert route snapshot
+        id: routes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import io
+          import json
+          import os
+          from pathlib import PurePosixPath
+          from urllib.request import Request, urlopen
+          from zipfile import ZipFile
+
+          base = "https://api.github.com/repos/Kim-dong-eon/crypto-alert-bot"
+          def get(path):
+              req = Request(base + path, headers={"Accept": "application/vnd.github+json"})
+              req.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+              with urlopen(req, timeout=15) as response:
+                  return response.read()
+
+          runs = json.loads(get("/actions/workflows/bot_cron.yml/runs?status=success&per_page=4"))["workflow_runs"]
+          snapshot = None
+          for run in runs:
+              artifacts = json.loads(get(f'/actions/runs/{run["id"]}/artifacts'))["artifacts"]
+              item = next((x for x in artifacts if x["name"].startswith("ict-observation-")), None)
+              if not item:
+                  continue
+              with ZipFile(io.BytesIO(get(f'/actions/artifacts/{item["id"]}/zip'))) as zipped:
+                  source = next(p for p in zipped.namelist() if PurePosixPath(p).name == "actions.json")
+                  snapshot = json.loads(zipped.read(source))
+              break
+          assert snapshot is not None
+          legacy = "yes" if "ict_watch_delivery" in snapshot else "no"
+          paths = "/".join(snapshot["paths"]["medium"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f'previous_watch={legacy}\nmedium={paths}\nrun={run["id"]}\n')
+          print(run["html_url"], snapshot.get("ict_watch_delivery"), snapshot["paths"])
+          PY
+      - name: "Production audit · watch ${{ steps.routes.outputs.previous_watch }} · medium ${{ steps.routes.outputs.medium }} · run ${{ steps.routes.outputs.run }}"
+        run: 'true'
