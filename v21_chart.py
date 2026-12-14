@@ -113,8 +113,11 @@ def render(sym,t,hit,ctx,feed,replay=False):
         if v>0:
             x=X(i)
             d.rectangle((x-5,1060-int(76*v/maxvol),x+5,1060),fill=GOLD if i in (initial,47) else "#6084A9")
-    txt(48,1090,"거래대금  ·  이전 → 최근 60분",MUTED,21)
-    txt(1147,1090,f"{prev:,.0f}  →  {q:,.0f} USDT",INK,21,True,"rm")
+    unit = "USDT" if feed=="Bitget" else "HKD" if feed.endswith(".HK") else "EUR" if feed=="ASML.AS" else "USD"
+    title = "거래대금" if feed=="Bitget" else "추정 거래대금"
+    amount = f"{prev:,.0f}  →  {q:,.0f} {unit}" if np.isfinite([prev,q]).all() else "자료 부족 · 반등 필터 제외"
+    txt(48,1090,title+"  ·  직전 → 최근 60거래분",MUTED,20)
+    txt(1147,1090,amount,INK,20,True,"rm")
     buf=BytesIO()
     img.save(buf,format="PNG")
     return buf.getvalue()

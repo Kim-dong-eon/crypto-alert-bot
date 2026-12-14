@@ -59,17 +59,74 @@ def candles(symbol, t, count=2304):
     return a
 
 
+MULTIPLIER = {"GC=F":100, "PL=F":50, "NQ=F":20}
+
+
+def currency(feed):
+    if not feed:
+        return "USDT"
+    return "HKD" if feed.endswith(".HK") else "EUR" if feed=="ASML.AS" else "USD"
+
+
+def native_bars(d, feed, t):
+    meta = d["meta"]
+    if meta.get("currency") != currency(feed) or meta.get("symbol") != feed:
+        raise FeedError("unexpected instrument or currency "+feed)
+    if meta.get("regularMarketTime",0) < t-1:
+        raise FeedError("delayed or closed "+feed)
+    q = d["indicators"]["quote"][0]
+    bars = {}
+    for i,(k,v) in enumerate(zip(d["timestamp"],q["volume"])):
+        if k%300 or k>=t or v is None or not np.isfinite(v) or v<0:
+            continue
+        prices = [q[field][i] for field in ("high","low","close")]
+        value = np.nan
+        if all(a is not None and np.isfinite(a) and a>0 for a in prices):
+            high,low,close = prices
+            if low<=close<=high:
+                value = sum(prices)/3*v*MULTIPLIER.get(feed,1)
+        bars[k]=(v,value)
+    return bars
+
+
+def native_totals(ref,feed,t):
+    # Compare adjacent sets of twelve closed trading bars, never zero-fill gaps.
+    from zoneinfo import ZoneInfo
+    if feed.endswith(".HK"):
+        zone, breaks = "Asia/Hong_Kong", {(720,780),(960,570)}
+    elif feed=="ASML.AS":
+        zone, breaks = "Europe/Amsterdam", {(1050,540)}
+    elif feed=="MU":
+        zone, breaks = "America/New_York", {(960,570)}
+    else:
+        zone, breaks = "America/New_York", {(1020,1080)}
+    tz = ZoneInfo(zone)
+    def minute(k):
+        d = datetime.fromtimestamp(k,tz)
+        return d.hour*60+d.minute
+    times = sorted(k for k in ref if k<t and
+                   not (feed.endswith(".HK") and minute(k)>=960))[-24:]
+    missing = (np.nan,np.nan)
+    if len(times)!=24 or times[-1]!=t-300:
+        return missing
+    for a,b in zip(times,times[1:]):
+        if b-a==300:
+            continue
+        pair = (minute(a+300),minute(b))
+        if pair not in breaks or b-a>4*86400 or (pair==(720,780) and b-a!=3900):
+            return missing
+    values = [ref[k][1] for k in times]
+    if not np.isfinite(values).all():
+        return missing
+    return sum(values[12:]),sum(values[:12])
+
+
 def reference(feed, t):
     for host in ["query1", "query2"]:
         try:
             d = get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{feed}",
                     **{"range":"1mo","interval":"5m"})["chart"]["result"][0]
-            q = d["indicators"]["quote"][0]["volume"]
-            # Last native candle may still be forming on a delayed feed.
-            if d["meta"].get("regularMarketTime",0) < t-1:
-                raise FeedError("delayed or closed "+feed)
-            return {k:v for k,v in zip(d["timestamp"], q)
-                    if k % 300 == 0 and k < t and v is not None and v>=0}
+            return native_bars(d,feed,t)
         except (requests.RequestException, KeyError, TypeError, IndexError, FeedError) as exc:
             last = exc
     raise last
@@ -80,10 +137,13 @@ def filters(model, body, recent, prev):
             and (model == "Bounce" or recent > prev))
 
 
-def select(sym, t, x, y, live, charts=None):
+def select(sym, t, x, y, live, charts=None, totals=None):
     if x[-1,0] != t or y[-1,0] != t or not live[-2]:
         raise FeedError("missing closed bar")
-    recent, prev = y[-13:-1,6].sum(), y[-25:-13,6].sum()
+    if MARKETS[sym]:
+        recent, prev = totals if totals is not None else (np.nan,np.nan)
+    else:
+        recent, prev = y[-13:-1,6].sum(), y[-25:-13,6].sum()
     hits = []
     for ts,f,m,s,p,stop,v,extra,rr in oneasset(x,live,y,sym,t,charts):
         if ts != t:
@@ -120,11 +180,14 @@ def message(sym,t,hit):
     detail = f" · 몸통 {body:.1%}" if m=="Break" else ""
     if m=="Bounce":
         detail = f" · 접촉 {extra:.2f}배"
-    return (f"[V2.1] {sym}USDT {'롱' if s==1 else '숏'} | {label} {rr}R\n"
+    source = feed+" 추정" if MARKETS[sym] else "Bitget"
+    amount = (f"{prev:,.0f} → {q:,.0f} {currency(MARKETS[sym])}"
+              if np.isfinite([prev,q]).all() else "자료 부족 · 반등 필터 제외")
+    return (f"[V2.1-C] {sym}USDT {'롱' if s==1 else '숏'} | {label} {rr}R\n"
             f"{stamp:%m/%d %H:%M} KST 마감 · {session}{' 첫 1시간' if opening else ''} · {tf}\n"
             f"Bitget 기준가 {e:.8g} · 손절 {sl:.8g} · 목표 {tp:.8g}\n"
             f"1R {abs(e-sl):.6g} · 거래량 {feed} {v:.2f}배{detail}\n"
-            f"Bitget 거래대금 이전 → 최근 60분 {prev:,.0f} → {q:,.0f} USDT\n"
+            f"{source} 거래대금 직전 → 최근 60거래분 {amount}\n"
             "수동 판단용 · 실제 거래소 가격과 손익비 재확인")
 
 
@@ -139,11 +202,17 @@ def scan(sym,t):
         x[-1,2:5] = x[-1,1]
         x[-1,5] = 0
         live = x[:,0]<t
+        totals = None
         if feed:
             live = np.array([k in ref for k in x[:,0]])
-            x[:,5] = [ref.get(k,0) for k in x[:,0]]
+            x[:,5] = [ref.get(k,(0,0))[0] for k in x[:,0]]
+            totals = native_totals(ref,feed,t)
+            if not np.isfinite(totals).all():
+                print(sym,feed,"incomplete turnover: Bounce only")
+            else:
+                print(sym,feed,"native HLC3 turnover",currency(feed))
         charts = {}
-        hit = select(sym,t,x,y,live,charts)
+        hit = select(sym,t,x,y,live,charts,totals)
         if not hit:
             return True, None
         from v21_chart import render

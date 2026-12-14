@@ -87,6 +87,41 @@ class Rules(unittest.TestCase):
                 self.assertEqual(post.call_args.kwargs["data"]["caption"],text)
                 self.assertEqual(post.call_args.kwargs["files"]["photo"][1],photo)
 
+    def test_native_sources(self):
+        for sym,feed in bot.MARKETS.items():
+            if not feed:
+                continue
+            q=dict(high=[13]*25,low=[9]*25,close=[11]*25,volume=[1]*12+[2]*12+[9999])
+            end=bot.datetime(2026,12,14,3,tzinfo=bot.timezone.utc).timestamp()
+            data=dict(meta=dict(currency=bot.currency(feed),symbol=feed,regularMarketTime=end),
+                      timestamp=[end-i*300 for i in range(24,-1,-1)],indicators=dict(quote=[q]))
+            ref=bot.native_bars(data,feed,end)
+            self.assertNotIn(end,ref)
+            mult={"GC=F":100,"NQ=F":20,"PL=F":50}.get(feed,1)
+            self.assertEqual(bot.native_totals(ref,feed,end),(264*mult,132*mult))
+            del ref[end-900]
+            self.assertTrue(np.isnan(bot.native_totals(ref,feed,end)).all())
+
+    def test_native_gate(self):
+        y=np.array([[self.t-i*300,100,101,99,101,1,2 if i<=12 else 1]
+                    for i in range(24,-1,-1)],float)
+        event=(self.t,-3600,"Break",1,100,98,1.2,0,4)
+        with patch.object(bot,"oneasset",return_value=[event]) as fn:
+            def run(totals):
+                return bot.select("XAU",self.t,y[:,:6],y,np.ones(25,bool),totals=totals)
+            self.assertIsNone(run((1,2)))
+            self.assertIsNone(run(None))
+            hit=run((2,1))
+            self.assertIn("GC=F",bot.message("XAU",self.t,hit))
+            self.assertIn(" USD\n",bot.message("XAU",self.t,hit))
+            fn.return_value=[(self.t,-14400,"Bounce",1,100,98,.9,1.3,2)]
+            self.assertIsNotNone(run(None))
+
+    def test_hk_lunch(self):
+        t=int(bot.datetime(2026,12,14,6,tzinfo=bot.timezone.utc).timestamp())
+        ref={t-i*300:(1,1) for i in list(range(1,13))+list(range(25,37))}
+        self.assertEqual(bot.native_totals(ref,"0100.HK",t),(12,12))
+
     def test_stale(self):
         with patch.object(bot,"get",return_value={"data":[[1000,1,2,1,2,5,6,7]]}):
             with self.assertRaises(bot.FeedError):
