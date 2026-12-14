@@ -1,0 +1,97 @@
+import unittest
+import tempfile
+import json
+from pathlib import Path
+from unittest.mock import patch
+import numpy as np
+import run_v21 as bot
+
+
+class Rules(unittest.TestCase):
+    t = 1797208800
+
+    def test_filters(self):
+        self.assertTrue(bot.filters("Break",.5,2,1))
+        self.assertFalse(bot.filters("Break",.499,2,1))
+        self.assertFalse(bot.filters("Break",.9,1,1))
+        self.assertTrue(bot.filters("FVG",.1,2,1))
+        self.assertFalse(bot.filters("FVG",.9,1,2))
+        self.assertTrue(bot.filters("Bounce",.1,1,2))
+
+    def test_lock(self):
+        self.assertFalse(bot.eligible({"BTC":self.t-3600},"BTC",self.t))
+        self.assertTrue(bot.eligible({"BTC":self.t-3900},"BTC",self.t))
+
+    def test_signal(self):
+        y = np.array([[self.t-i*300,100,101,99,101,1,2 if i<=12 else 1]
+                      for i in range(24,-1,-1)],float)
+        live = np.ones(25,bool)
+        event = (self.t,-3600,"Break",1,100,98,1.2,0,4)
+        with patch.object(bot,"oneasset",return_value=[event]) as fn:
+            def test():
+                return bot.select("BTC",self.t,y[:,:6],y,live)
+            hit = test()
+            self.assertEqual(hit[3:7],(100,98,108,4))
+            self.assertIn("BTCUSDT",bot.message("BTC",self.t,hit))
+            fn.return_value = [event,(self.t,-14400,"FVG",-1,100,102,1,0,4)]
+            self.assertIsNone(test())
+            fn.return_value = [event]
+            y[-1,2]=108
+            self.assertIsNone(test())
+            live[-2]=False
+            with self.assertRaises(bot.FeedError):
+                test()
+
+    @patch("builtins.print")
+    def test_receipts(self, _output):
+        with tempfile.TemporaryDirectory() as folder, patch.object(bot.time,"time",return_value=self.t+20), patch.object(bot,"telegram") as send:
+            path = Path(folder)/"receipt.json"
+            args = ({},path,"BTC",self.t,("preview",b"image"))
+            with patch.object(Path,"write_bytes"), patch.object(Path,"mkdir"):
+                bot.deliver(*args,False)
+            send.assert_not_called()
+            send.return_value=False
+            with self.assertRaises(RuntimeError):
+                bot.deliver(*args,True)
+            self.assertFalse(path.exists())
+            send.return_value=True
+            bot.deliver(*args,True)
+            state=json.loads(path.read_text())
+            bot.deliver(state,*args[1:],True)
+            self.assertEqual(send.call_count,2)
+
+    def test_bitget_only(self):
+        rows=[[1000*(self.t-i*300),1,2,1,2,5,6,7] for i in range(25)]
+        with patch.object(bot,"get",return_value={"data":rows}) as get:
+            for sym in bot.MARKETS:
+                bars=bot.candles(sym,self.t,count=24)
+                self.assertEqual(bars[-1,6],6)
+                self.assertEqual(get.call_args.kwargs["symbol"],sym+"USDT")
+                self.assertEqual(get.call_args.args[0],"https://api.bitget.com/api/v3/market/candles")
+
+    def test_photo_caption(self):
+        from v21_chart import render
+        a=np.array([[self.t-i*300,100,102,98,101,5] for i in range(48,0,-1)])
+        ctx=dict(bars=a,upper=a[-25:],small=300,first=46,begin=0,
+                 support=99,resistance=101,bottom=98,top=102)
+        with patch.dict(bot.os.environ,TELEGRAM_BOT_TOKEN="test",TELEGRAM_CHAT_ID="test"), patch.object(bot.requests,"post") as post:
+            post.return_value.status_code=200
+            post.return_value.json.return_value={"ok":True}
+            for model in ["Break","Bounce","FVG"]:
+                hit=(1,-3600,model,101,99,109,4,1.3,.7,2,1,1.5)
+                text=bot.message("ZEC",self.t,hit)
+                photo=render("ZEC",self.t,hit,ctx,"Bitget")
+                self.assertTrue(photo.startswith(b"\x89PNG"))
+                self.assertTrue(bot.telegram((text,photo)))
+                self.assertTrue(post.call_args.args[0].endswith("/sendPhoto"))
+                self.assertEqual(post.call_args.kwargs["data"]["caption"],text)
+                self.assertEqual(post.call_args.kwargs["files"]["photo"][1],photo)
+
+    def test_stale(self):
+        with patch.object(bot,"get",return_value={"data":[[1000,1,2,1,2,5,6,7]]}):
+            with self.assertRaises(bot.FeedError):
+                bot.candles("BTC",self.t,count=24)
+
+
+if __name__=="__main__":
+    unittest.main()
