@@ -1,4 +1,4 @@
-name: OB CISD Photo Alerts
+name: V2.1 BOX and FVG alerts
 
 on:
   # cron-job.org calls this dispatch endpoint every minute.
@@ -9,23 +9,23 @@ on:
         type: boolean
         default: false
       unlock_symbol:
-        description: 'Legacy input, ignored by CISD photo alerts'
+        description: 'Legacy input, ignored by V2.1'
         type: string
         default: ''
       resend_current:
-        description: 'Legacy input, ignored by CISD photo alerts'
+        description: 'Legacy input, ignored by V2.1'
         type: boolean
         default: false
       reset_alerts:
-        description: 'Legacy input, ignored by CISD photo alerts'
+        description: 'Legacy input, ignored by V2.1'
         type: boolean
         default: false
       inspect_symbol:
-        description: 'Legacy input, ignored by CISD photo alerts'
+        description: 'Legacy input, ignored by V2.1'
         type: string
         default: ''
       unlock_track:
-        description: 'Legacy input, ignored by CISD photo alerts'
+        description: 'Legacy input, ignored by V2.1'
         type: choice
         options: [fast, short, medium, long]
         default: short
@@ -44,7 +44,7 @@ jobs:
     timeout-minutes: 6
     env:
       PYTHONIOENCODING: utf-8
-      MPLBACKEND: Agg
+
     steps:
       - name: Checkout current default branch
         uses: actions/checkout@v7
@@ -52,7 +52,7 @@ jobs:
           fetch-depth: 1
           ref: ${{ github.ref_name }}
 
-      - name: Synchronize delivery receipts and minute cursors
+      - name: Synchronize delivery receipts
         env:
           BOT_BRANCH: ${{ github.ref_name }}
         run: git pull --ff-only origin "$BOT_BRANCH"
@@ -63,115 +63,55 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Restore installed dependencies and fonts
-        id: ict_runtime
-        uses: actions/cache/restore@v6
-        with:
-          path: runtime/ict_overlap/installed
-          key: ict-installed-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements-ict.txt') }}
+          cache: pip
+          cache-dependency-path: requirements-v21.txt
 
-      - name: Build dependencies and fonts on cache miss
-        id: build_runtime
-        if: steps.ict_runtime.outputs.cache-hit != 'true'
+      - name: Install signal dependencies
+        run: python -m pip install -q -r requirements-v21.txt
+
+      - name: Prepare Korean chart fonts
+        uses: actions/cache@v4
+        with:
+          path: runtime/v21_fonts
+          key: v21-nanum-${{ runner.os }}-v1
+
+      - name: Extract Nanum fonts on cache miss
         run: |
-          installed="$GITHUB_WORKSPACE/runtime/ict_overlap/installed"
-          python -m pip install --no-cache-dir --target "$installed/python" -r requirements-ict.txt
-          package_dir="$(mktemp -d)"
-          cd "$package_dir"
-          if ! apt-get download fonts-nanum; then
-            sudo apt-get update -qq
-            apt-get download fonts-nanum
+          if [ ! -f runtime/v21_fonts/NanumGothicBold.ttf ]; then
+            mkdir -p runtime/v21_fonts
+            cd "$RUNNER_TEMP"
+            apt-get download fonts-nanum || (sudo apt-get update -qq && apt-get download fonts-nanum)
+            dpkg-deb -x fonts-nanum_*.deb chartfonts
+            cp chartfonts/usr/share/fonts/truetype/nanum/NanumGothic*.ttf "$GITHUB_WORKSPACE/runtime/v21_fonts/"
           fi
-          dpkg-deb -x fonts-nanum_*.deb extracted
-          mkdir -p "$installed/fonts"
-          install -m 644 extracted/usr/share/fonts/truetype/nanum/*.ttf "$installed/fonts/"
 
-      - name: Use installed dependencies and fonts
-        run: |
-          installed="$GITHUB_WORKSPACE/runtime/ict_overlap/installed"
-          printf 'PYTHONPATH=%s\nICT_CHART_FONT_DIR=%s\n' "$installed/python" "$installed/fonts" >> "$GITHUB_ENV"
+      - name: Check V2.1 rules
+        run: python -m unittest test_v21 -q
 
-      - name: Verify pullback alerts, delivery locks and charts
-        if: inputs.dry_run
-        run: python -m unittest tests.test_ict_overlap tests.test_overlap_charts tests.test_overlap_structure tests.test_common_listings tests.test_overlap_diversification tests.test_overlap_status tests.test_structure_review tests.test_structure_alerts tests.test_overlap_entry tests.test_anchored_overlap tests.test_pullback_alerts tests.test_staircase_rules tests.test_star_alerts tests.test_star_retests tests.test_unified_alerts tests.test_alert_confluence tests.test_alert_presentation tests.test_live_weekly tests.test_formation_map tests.test_weekly_ob_delivery tests.test_cash_weekly tests.test_ob_cisd_operation -q
-
-      - name: Restore closed-candle cache
-        id: candles
-        uses: actions/cache/restore@v6
-        with:
-          path: runtime/ict_overlap/cache
-          key: ict-candles-v10-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ict-candles-v10-${{ runner.os }}-
-            ict-candles-v9-${{ runner.os }}-
-
-      - name: Scan 29 markets and deliver only CISD photos
+      - name: Scan confirmed candles
         id: scan
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BOT_SEND: ${{ inputs.dry_run != true }}
         run: |
-          touch "$RUNNER_TEMP/ict-candle-cache-start"
-          args=(--state alert_state/ict_overlap.json --snapshot runtime/ict_overlap/actions.json)
+          args=()
           if [ "$BOT_SEND" = "true" ]; then args+=(--send); fi
-          python -u run_ob_cisd_alerts.py "${args[@]}"
+          python -u run_v21.py "${args[@]}"
 
-      - name: Persist CISD delivery receipts
+      - name: Persist confirmed deliveries
         if: always() && steps.scan.outcome != 'skipped' && inputs.dry_run != true
         env:
           BOT_BRANCH: ${{ github.ref_name }}
         run: |
-          if git diff --quiet -- alert_state/ict_overlap.json; then
-            exit 0
-          fi
-          python -c 'import json; from pathlib import Path; json.loads(Path("alert_state/ict_overlap.json").read_bytes())'
+          test -f alert_state/v21.json || exit 0
+          git add -- alert_state/v21.json
+          git diff --cached --quiet && exit 0
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- alert_state/ict_overlap.json
-          git commit -m 'auto: persist ICT delivery receipts [skip ci]'
+          git commit -m 'auto: persist V2.1 delivery receipts [skip ci]'
           for attempt in 1 2 3; do
-            if git push origin "HEAD:$BOT_BRANCH"; then
-              exit 0
-            fi
+            if git push origin "HEAD:$BOT_BRANCH"; then exit 0; fi
             git pull --rebase origin "$BOT_BRANCH"
           done
           exit 1
-
-      - name: Check for updated market cache files
-        id: candle_delta
-        if: always() && steps.scan.outcome != 'skipped'
-        run: |
-          if [ -d runtime/ict_overlap/cache ] && [ -f "$RUNNER_TEMP/ict-candle-cache-start" ]; then
-            changed="$(find runtime/ict_overlap/cache -type f -newer "$RUNNER_TEMP/ict-candle-cache-start" ! -name instruments.json -print -quit)"
-            if [ -n "$changed" ]; then
-              echo 'changed=true' >> "$GITHUB_OUTPUT"
-            fi
-          fi
-
-      - name: Save reusable closed-candle cache
-        if: always() && steps.candle_delta.outputs.changed == 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: runtime/ict_overlap/cache
-          key: ${{ steps.candles.outputs.cache-primary-key }}
-
-      - name: Save observation and chart preview
-        if: always() && steps.scan.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ict-observation-${{ github.run_id }}-${{ github.run_attempt }}
-          compression-level: 1
-          path: |
-            runtime/ict_overlap/actions.json
-            runtime/ict_overlap/charts/*.png
-            alert_state/ict_overlap.json
-          if-no-files-found: ignore
-          retention-days: 3
-
-      - name: Save installed dependencies and fonts
-        if: always() && steps.build_runtime.outcome == 'success'
-        uses: actions/cache/save@v6
-        with:
-          path: runtime/ict_overlap/installed
-          key: ${{ steps.ict_runtime.outputs.cache-primary-key }}
