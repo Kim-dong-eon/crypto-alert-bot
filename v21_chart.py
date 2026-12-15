@@ -113,7 +113,7 @@ def render(sym,t,hit,ctx,feed,replay=False):
         if v>0:
             x=X(i)
             d.rectangle((x-5,1060-int(76*v/maxvol),x+5,1060),fill=GOLD if i in (initial,47) else "#6084A9")
-    unit = "USDT" if feed=="Bitget" else "HKD" if feed.endswith(".HK") else "EUR" if feed=="ASML.AS" else "USD"
+    unit = "USDT" if feed=="Bitget" else "TWD" if feed.endswith(".TW") else "HKD" if feed.endswith(".HK") else "EUR" if feed=="ASML.AS" else "USD"
     title = "거래대금" if feed=="Bitget" else "추정 거래대금"
     amount = f"{prev:,.0f}  →  {q:,.0f} {unit}" if np.isfinite([prev,q]).all() else "자료 부족 · 반등 필터 제외"
     txt(48,1090,title+"  ·  직전 → 최근 60거래분",MUTED,20)
