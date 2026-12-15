@@ -19,7 +19,11 @@ def phase(t,sym):
  if day.weekday()>=5:return ''
  us1,us2,eu1,eu2=dst(day.year)
  h=t%86400/3600;uk=h+(eu1<=t<eu2);ny=h-5+(us1<=t<us2)
- if sym in ['MINIMAX','ZHIPU','ZHONGJI']:
+ if sym=='MEDIATEK':return 'A' if 1<h<=5.5 else ''
+ if sym=='LLY':
+  key=day.strftime('%Y%m%d')
+  return 'U' if key not in hol and 9.5<ny<=(13 if key in early else 16) else ''
+ if sym in ['MINIMAX','ZHIPU','ZHONGJI','KUAISHOU']:
   return 'A' if 1.5<h<=4 or 5<h<=8 else ''
  if 0<h<=7 and sym!='ASML':return 'A'
  if 8<uk<=13:return 'E'
