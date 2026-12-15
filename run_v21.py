@@ -15,7 +15,8 @@ from v21_engine import oneasset, phase, dst
 
 MARKETS = dict(BTC=None, XAU="GC=F", QQQ="NQ=F", XPT="PL=F",
                MINIMAX="0100.HK", ZHIPU="2513.HK", ZHONGJI="3308.HK",
-               ASML="ASML.AS", ZEC=None, MU="MU")
+               ASML="ASML.AS", ZEC=None, MU="MU",
+               LLY="LLY", KUAISHOU="1024.HK", MEDIATEK="2454.TW")
 KST = timezone(timedelta(hours=9))
 STATE = Path("alert_state/v21.json")
 
@@ -65,6 +66,8 @@ MULTIPLIER = {"GC=F":100, "PL=F":50, "NQ=F":20}
 def currency(feed):
     if not feed:
         return "USDT"
+    if feed.endswith(".TW"):
+        return "TWD"
     return "HKD" if feed.endswith(".HK") else "EUR" if feed=="ASML.AS" else "USD"
 
 
@@ -96,7 +99,9 @@ def native_totals(ref,feed,t):
         zone, breaks = "Asia/Hong_Kong", {(720,780),(960,570)}
     elif feed=="ASML.AS":
         zone, breaks = "Europe/Amsterdam", {(1050,540)}
-    elif feed=="MU":
+    elif feed.endswith(".TW"):
+        zone, breaks = "Asia/Taipei", {(810,540)}
+    elif feed in ("MU","LLY"):
         zone, breaks = "America/New_York", {(960,570)}
     else:
         zone, breaks = "America/New_York", {(1020,1080)}
@@ -105,7 +110,8 @@ def native_totals(ref,feed,t):
         d = datetime.fromtimestamp(k,tz)
         return d.hour*60+d.minute
     times = sorted(k for k in ref if k<t and
-                   not (feed.endswith(".HK") and minute(k)>=960))[-24:]
+                   not (feed.endswith(".HK") and minute(k)>=960) and
+                   not (feed.endswith(".TW") and minute(k)>=810))[-24:]
     missing = (np.nan,np.nan)
     if len(times)!=24 or times[-1]!=t-300:
         return missing
@@ -169,9 +175,11 @@ def message(sym,t,hit):
     session = dict(A="아시아",E="유럽",U="미국 본장",P="미국 장전",L="미국 장후")[phase(t,sym)]
     h = t%86400/3600
     us,ue,eu,ee = dst(datetime.fromtimestamp(t,timezone.utc).year)
-    if sym in ("MINIMAX","ZHIPU","ZHONGJI"):
+    if sym in ("MINIMAX","ZHIPU","ZHONGJI","KUAISHOU"):
         opening = 1.5<h<=2.5 or 5<h<=6
-    elif sym in ("QQQ","MU"):
+    elif sym=="MEDIATEK":
+        opening = 1<h<=2
+    elif sym in ("QQQ","MU","LLY"):
         opening = 9.5<h-5+(us<=t<ue)<=10.5
     else:
         opening = h<=1 or 8<h+(eu<=t<ee)<=9 or 9.5<h-5+(us<=t<ue)<=10.5
