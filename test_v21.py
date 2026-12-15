@@ -122,6 +122,23 @@ class Rules(unittest.TestCase):
         ref={t-i*300:(1,1) for i in list(range(1,13))+list(range(25,37))}
         self.assertEqual(bot.native_totals(ref,"0100.HK",t),(12,12))
 
+    def test_new_sessions(self):
+        def t(h,m=0,month=12,day=14):
+            return int(bot.datetime(2026,month,day,h,m,tzinfo=bot.timezone.utc).timestamp())
+        self.assertEqual(bot.MARKETS["KUAISHOU"],"1024.HK")
+        self.assertEqual(bot.currency(bot.MARKETS["MEDIATEK"]),"TWD")
+        self.assertEqual(bot.MARKETS["LLY"],"LLY")
+        for sym,yes,no in [
+            ("KUAISHOU",[t(1,35),t(4),t(5,5),t(8)],[t(1,30),t(4,5),t(5),t(8,5)]),
+            ("MEDIATEK",[t(1,5),t(5,30)],[t(1),t(5,35)]),
+            ("LLY",[t(14,35),t(21),t(13,35,7,6)],[t(14,30),t(21,5),t(20,5,7,6),t(15,0,12,25)])]:
+            for k in yes:self.assertTrue(bot.eligible({},sym,k))
+            for k in no:self.assertFalse(bot.eligible({},sym,k))
+        end=t(1,5)
+        ref={t(5,30,12,11)-i*300:(1,1) for i in range(1,24)}
+        ref[t(1)]=(2,2)
+        self.assertEqual(bot.native_totals(ref,"2454.TW",end),(13,12))
+
     def test_stale(self):
         with patch.object(bot,"get",return_value={"data":[[1000,1,2,1,2,5,6,7]]}):
             with self.assertRaises(bot.FeedError):
