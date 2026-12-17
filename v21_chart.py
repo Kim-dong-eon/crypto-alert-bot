@@ -22,7 +22,7 @@ def font(size,bold=False):
 
 
 def render(sym,t,hit,ctx,feed,replay=False):
-    side,f,model,entry,sl,tp,rr,ratio,body,q,prev,extra=hit
+    side,f,model,entry,sl,tp,rr,body=hit
     img=Image.new("RGB",(1200,1120),BG)
     d=ImageDraw.Draw(img)
     def txt(x,y,label,color=INK,size=23,bold=False,anchor="lm"):
@@ -34,7 +34,7 @@ def render(sym,t,hit,ctx,feed,replay=False):
         return f"{v:,.{max(2,5-int(np.floor(np.log10(max(abs(entry),1e-10)))))}f}".rstrip("0").rstrip(".")
     stamp=datetime.fromtimestamp(t,KST)
     color=UP if side==1 else DOWN
-    label={"Bounce":"BOX 반등","Break":"BOX 돌파","FVG":"FVG 되돌림"}[model]
+    label={"Flex":"가변 BOX 반등","Bounce":"BOX 반등","Break":"BOX 돌파","FVG":"FVG 되돌림"}[model]
     tf="4H" if f==-14400 else "1H"
     small=ctx["small"]
     txt(42,46,sym+"USDT",INK,37,True)
@@ -44,7 +44,7 @@ def render(sym,t,hit,ctx,feed,replay=False):
     bottom,top=ctx["bottom"],ctx["top"]
     a=ctx["bars"]
     initial=ctx["first"]
-    headline={"Bounce":"① 경계 접촉    ② 박스 안쪽 회복","Break":"① 경계 돌파    ② 다음 봉 유지","FVG":"① 갭 재접촉    ② 추세 방향 확인"}[model]
+    headline={"Flex":"① 경계 접촉    ② 박스 안쪽 회복","Bounce":"① 경계 접촉    ② 박스 안쪽 회복","Break":"① 경계 돌파    ② 다음 봉 유지","FVG":"① 갭 재접촉    ② 추세 방향 확인"}[model]
     for upper,bars,y0,y1 in [(True,ctx["upper"],201,382),(False,a,496,853)]:
         d.rounded_rectangle((26,y0-67,1174,y1+24),20,fill=PANEL)
         txt(49,y0-34,tf+"   /   "+("추세" if model=="FVG" else "박스 구간") if upper else f"{small//60}분   /   진입 근거",INK,25,True)
@@ -67,7 +67,7 @@ def render(sym,t,hit,ctx,feed,replay=False):
             ytop,ybottom=max(y0,Y(top)),min(y1,Y(bottom))
             if ybottom>=ytop:
                 d.rectangle((x0,ytop,r,ybottom),fill="#1C3654" if model!="FVG" else "#423A30")
-                if model=="Bounce":
+                if model in ("Bounce","Flex"):
                     for v,w in [(top,ctx["resistance"]),(ctx["support"],bottom)]:
                         if min(y1,Y(w))>=max(y0,Y(v)):
                             d.rectangle((l,max(y0,Y(v)),r,min(y1,Y(w))),fill="#304C69")
@@ -106,18 +106,12 @@ def render(sym,t,hit,ctx,feed,replay=False):
                 txt(x,cy,num,BG,19,True,"mm")
             for i in [0,12,24,36,47]:
                 txt(X(i),906,datetime.fromtimestamp(bars[i,0]+small,KST).strftime("%H:%M"),MUTED,18,False,"mm")
-    txt(48,956,"거래량  /  "+feed,INK,23,True)
-    txt(1147,956,f"확인봉  {ratio:.2f}배",GOLD,23,True,"rm")
-    maxvol=max(max(a[:,5]),1)
-    for i,v in enumerate(a[:,5]):
-        if v>0:
-            x=X(i)
-            d.rectangle((x-5,1060-int(76*v/maxvol),x+5,1060),fill=GOLD if i in (initial,47) else "#6084A9")
-    unit = "USDT" if feed=="Bitget" else "TWD" if feed.endswith(".TW") else "HKD" if feed.endswith(".HK") else "EUR" if feed=="ASML.AS" else "USD"
-    title = "거래대금" if feed=="Bitget" else "추정 거래대금"
-    amount = f"{prev:,.0f}  →  {q:,.0f} {unit}" if np.isfinite([prev,q]).all() else "자료 부족 · 반등 필터 제외"
-    txt(48,1090,title+"  ·  직전 → 최근 60거래분",MUTED,20)
-    txt(1147,1090,amount,INK,20,True,"rm")
+    source,stamp,candle,rule=feed
+    d.rounded_rectangle((26,934,1174,1106),18,fill=PANEL)
+    txt(49,968,"직접 확인   /   "+source+"   ·   "+str(small//60)+"분",INK,25,True)
+    txt(1147,968,candle+"   "+stamp+" KST",GOLD,22,True,"rm")
+    txt(49,1022,rule,GOLD,24,True)
+    txt(49,1070,"대상 봉을 뺀 직전 20봉의 평균 거래량과 비교   ·   원본 거래량 자동 확인 안 함",MUTED,22)
     buf=BytesIO()
     img.save(buf,format="PNG")
     return buf.getvalue()

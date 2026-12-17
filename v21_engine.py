@@ -1,4 +1,4 @@
-"""V2.1 dual. All array timestamps are UTC seconds at candle open."""
+"""Price only. All array timestamps are UTC seconds at candle open."""
 import numpy as np
 import datetime as dt
 resolution=300
@@ -14,27 +14,6 @@ def dst(year):
  def sund(m,i):
   return [x[6] for x in dates.monthcalendar(year,m) if x[6]][i]
  return utc(year,3,sund(3,1)),utc(year,11,sund(11,0)),utc(year,3,sund(3,-1)),utc(year,10,sund(10,-1))
-def phase(t,sym):
- day=dt.datetime.fromtimestamp(t,dt.timezone.utc)
- if day.weekday()>=5:return ''
- us1,us2,eu1,eu2=dst(day.year)
- h=t%86400/3600;uk=h+(eu1<=t<eu2);ny=h-5+(us1<=t<us2)
- if sym=='MEDIATEK':return 'A' if 1<h<=5.5 else ''
- if sym=='LLY':
-  key=day.strftime('%Y%m%d')
-  return 'U' if key not in hol and 9.5<ny<=(13 if key in early else 16) else ''
- if sym in ['MINIMAX','ZHIPU','ZHONGJI','KUAISHOU']:
-  return 'A' if 1.5<h<=4 or 5<h<=8 else ''
- if 0<h<=7 and sym!='ASML':return 'A'
- if 8<uk<=13:return 'E'
- if sym=='ASML':return ''
- key=day.strftime('%Y%m%d')
- if key in hol:return ''
- close=13 if key in early else 16
- if 8<ny<=9.5:return 'P'
- if 9.5<ny<=close:return 'U'
- if close<ny<=close+3:return 'L'
- return ''
 def calendar(a,tf):
     t=a[:,0].astype(np.int64)
     open_times=(t//tf)*tf
@@ -49,19 +28,8 @@ def calendar(a,tf):
 def extrema(a,n):
     return np.lib.stride_tricks.sliding_window_view(a,n)
 
-def baseline_ratio(bars, usable):
-    observed = np.flatnonzero(usable)
-    volumes = bars[observed, 5]
-    cumulative = np.r_[0., np.cumsum(volumes)]
-    baseline = (cumulative[20:-1] - cumulative[:-21]) / 20
-    ratios = np.full(len(baseline), np.nan)
-    np.divide(volumes[20:], baseline, out=ratios, where=baseline > 0)
-    result = np.full(len(bars), np.nan)
-    result[observed[20:]] = ratios
-    return result
-
 def pivots(bars, complete, ratio):
-    """Use confirmed DOWN swings for trend and high-volume opposing zones."""
+    """Use confirmed DOWN swings for trend and opposing zones."""
     high, low = bars[:, 2:4].T
     complete_window = extrema(complete, 5).all(1)
     spread = np.r_[np.zeros(13), extrema(high - low, 14).mean(1)]
@@ -90,29 +58,6 @@ def next_barrier(index, side, close, zones, opposite):
     first = min(inner[start:end][ends_ahead], default=np.inf)
     # A zone containing the current close leaves no usable room.
     return side * min(max(price, first), max(price, side * opposite))
-
-def volume_zones(upper, lower, regime, floor, cap):
-    """Approximate the range's volume profile with lower-bar typical prices."""
-    starts = np.searchsorted(lower[:, 0], upper[:, 0])
-    typical = lower[:, 2:5].mean(axis=1)
-    volume = lower[:, 5]
-    support_inner, resistance_inner = floor.copy(), cap.copy()
-    usable = np.zeros(len(upper), dtype=bool)
-    for i in np.flatnonzero(regime == 2):
-        part = slice(starts[i - 24], starts[i])
-        price, weight = typical[part], volume[part]
-        step = (cap[i] - floor[i]) / PROFILE_BINS
-        valid = (price >= floor[i]) & (price <= cap[i]) & (weight > 0)
-        indices = np.minimum(PROFILE_BINS - 1, ((price[valid] - floor[i]) / step).astype(int))
-        profile = np.bincount(indices, weights=weight[valid], minlength=PROFILE_BINS)
-        support = profile[:EDGE_BINS]
-        resistance = profile[-EDGE_BINS:]
-        if support.max() == 0 or resistance.max() == 0:
-            continue
-        support_inner[i] = floor[i] + (support.argmax() + 1) * step
-        resistance_inner[i] = cap[i] - (EDGE_BINS - resistance.argmax()) * step
-        usable[i] = True
-    return usable, support_inner, resistance_inner
 
 def states(b,n):
     h,l,c=b[:,2:5].T
@@ -202,15 +147,13 @@ def fvg_levels(bars, valid, segment):
             active &= ~tested
     return levels, stops, origins
 
-def generate(x,live,candidates,charts):
+def generate(x,charts):
  a=x[:,:6];signals=[]
  for mid,small in [(3600,300),(14400,900)]:
   B,start,b,d=calendar(a,small);M,ms,me,md=calendar(a,mid)
   ok=(b-start==small//resolution)&(a[start,0]==B[:,0])&(a[b-1,0]==d-resolution)
-  isvol=ok&(np.add.reduceat(live.astype(int),start)==small//resolution)
-  vol=baseline_ratio(B,isvol)
-  tr,z=pivots(B,ok,vol)
-  _,mz=pivots(M,me-ms==mid//resolution,baseline_ratio(M,(me-ms==mid//resolution)&(np.add.reduceat(live.astype(int),ms)>0)))
+  tr,z=pivots(B,ok,np.ones(len(B)))
+  _,mz=pivots(M,me-ms==mid//resolution,np.ones(len(M)))
   m=np.maximum(0,np.searchsorted(md,B[:,0],'right')-1)
   state,_,floor,cap=upper_state(M);st=state[m]
   time,O,H,L,C,_=B.T
@@ -218,11 +161,12 @@ def generate(x,live,candidates,charts):
   valid=ok.copy();valid[2:] &= seg[2:]==seg[:-2]
   levels,stops,origins=fvg_levels(B,valid,seg)
   usable=(m>=25)&valid&(b<len(a))&(a[b.clip(max=len(a)-1),0]==d)
-  has,sup,rez=volume_zones(M,B,state,floor,cap)
+
   for row,s in enumerate((1,-1)):
    near=L if s==1 else H
    def add(j,model,first,raw,wall=np.inf):
-    if j>=len(B) or not np.isfinite(vol[j]) or not usable[j] or seg[j]!=seg[first]:return
+    if j>=len(B) or not usable[j] or seg[j]!=seg[first]:return
+    if d[j]!=a[-1,0]:return
     if model!='Bounce':
      wall=min(s*next_barrier(j,s,C[j],z,s*np.inf),s*next_barrier(m[j],s,C[j],mz,s*np.inf))
     stop=raw if model=='FVG' else raw-s*C[j]*.0001
@@ -240,14 +184,9 @@ def generate(x,live,candidates,charts):
      key=(int(d[j]),-mid,model,s)
      charts.setdefault(key,dict(bars=B[left:j+1].copy(),upper=M[k-24:k+1].copy(),
          bottom=bottom,top=top,begin=begin,first=first-left,
-         support=sup[k],resistance=rez[k],small=small))
-    if model=='Bounce':
-     if stop>0 and risk>0 and s*(entry-stop)>.001*entry and s*(entry-inner)>0:
-      candidates.append([int(d[j]),-mid,model,s,entry,stop,vol[j],C[j],vol[first],wall*s,width,inner])
-     return
+         small=small))
     if stop>0 and risk>0 and wall-s*C[j]>4*risk and s*(entry-stop)>.001*entry and wall>s*(entry+4*(entry-stop)):
-     fall=int(B[j-2:j+1,5].sum()<B[j-5:j-2,5].sum()) if isvol[j-5:j+1].all() else -1
-     signals.append((int(d[j]),-mid,model,s,entry,stop,vol[j],fall,vol[first] if model=='Bounce' else 0))
+     signals.append((-mid,model,s,entry,stop))
    for i in np.flatnonzero(usable&(st==s)&(tr==s)&(stops[row]>0)&np.isfinite(levels[row])):
     if i+1<len(B) and s*(C[i+1]-C[i])>0 and s*(near[i+1]-near[i])>=0:
      add(i+1,'FVG',i,stops[row,i])
@@ -256,26 +195,91 @@ def generate(x,live,candidates,charts):
     width=cap[k]-floor[k]
     if s*(C[i-1]-edge)<=0 and s*(C[i]-edge)>0:
      j=i+1
-     if j<len(B) and s*(C[j]-edge)>0 and s*(C[j]-O[j])>0 and vol[j]>1:
+     if j<len(B) and s*(C[j]-edge)>0 and s*(C[j]-O[j])>0:
       add(j,'Break',i,s*min(s*edge-.1*width,s*near[j]))
-    if not has[k] or not np.isfinite(vol[i]):continue
-    outer,inner,opp=(floor[k],sup[k],rez[k]) if s==1 else (cap[k],rez[k],sup[k])
-    if s*(C[i-1]-inner)>0 and s*(near[i]-inner)<=0 and s*(C[i]-outer)>=0:
-     for j in range(i,min(len(B),i+5)):
-      if s*(C[j]-outer)<0 or s*(C[j]-opp)>=0:break
-      if s*(C[j]-inner)>0 and s*(C[j]-O[j])>0:
-       add(j,'Bounce',i,s*min(s*outer,s*min(s*near[i:j+1])),s*opp)
-       break
  return sorted(signals)
 
-def oneasset(x,live,y,sym,start,charts=None):
+def fixed(M,n):
+ h,l=M[:,2:4].T
+ x=extrema(h,n)[:-1];y=extrema(l,n)[:-1]
+ hi=x.max(1);lo=y.min(1);w=hi-lo
+ def count(b):return b[:,0].astype(int)+(b[:,1:]&~b[:,:-1]).sum(1)
+ u=count(x>=hi[:,None]-.1*w[:,None]);d=count(y<=lo[:,None]+.1*w[:,None])
+ avg=np.r_[np.zeros(14),extrema(h-l,14)[:-1].mean(1)][n:]
+ ok=(u*d>=2)&(w>0)&(w<=avg*6)&(M[n:,4]>lo)&(M[n:,4]<hi)
+ return np.r_[np.zeros(n,bool),ok],np.r_[np.zeros(n),lo],np.r_[np.zeros(n),hi],np.arange(len(h))-n
+def dynamic(M):
+ _,o,h,l,c,vv=M.T
+ N=len(M);win=extrema
+ span=h-l;avg=np.r_[np.zeros(14),win(span,14).mean(1)[:-1]]
+ pivotH=np.r_[False,False,h[2:-2]==win(h,5).max(1),False,False]
+ pivotL=np.r_[False,False,l[2:-2]==win(l,5).min(1),False,False]
+ starts=[];levels=[]
+ for k in range(22,N):
+  z=k-2
+  for side,p,edge in [(1,pivotL,l),(-1,pivotH,h)]:
+   if p[z] and span[z]>0:levels.append((side,edge[z],z))
+  tol=.15*avg[k]
+  levels=[(d,p,j) for d,p,j in levels if k-j<=120 and d*(c[k]-p)>=-tol]
+  if any(l[k]<=p+tol and h[k]>=p-tol and d*(c[k-1]-p)>tol for d,p,j in levels if j<z):
+   starts.append((k+1,k))
+ def ct(x):return int(x[0])+int(np.sum(x[1:]&~x[:-1]))
+ ok=np.zeros(N,bool);lo=np.zeros(N);hi=lo.copy();left=np.zeros(N,int)
+ busy=-1;pending=[]
+ for known,beg in starts:
+  if beg<=busy:continue
+  for k in range(max(known,beg+6),min(N,beg+49)):
+   top=h[beg:k];bot=l[beg:k];u=max(top);d=min(bot);w=u-d
+   if w<=0 or w>6*avg[k] or not d<c[k]<u:continue
+   if ct(top>=u-.1*w)*ct(bot<=d+.1*w)<2:continue
+   pending.append((k,beg,u,d));break
+ for k,beg,u,d in sorted(pending):
+   if beg<=busy:continue
+   end=k+1
+   while end<N:
+    if (c[end]>u and c[end-1]>u) or (c[end]<d and c[end-1]<d):break
+    end+=1
+   sl=slice(k,end);ok[sl]=(c[sl]>d)&(c[sl]<u);lo[sl]=d;hi[sl]=u;left[sl]=beg
+   busy=end
+ return ok,lo,hi,left
 
- candidates=[]
- ev=[(*u[:8],4) for u in generate(x,live,candidates,charts)]
- for t,f,m,s,e,stop,v,c,first,w,width,inner in candidates:
-  if f!=-14400 or not first>1 or v>1:continue
-  for rr in [4,3,2]:
-   if max(s*(c+rr*(c-stop)),s*(e+rr*(e-stop)))<s*w-.05*width:
-    ev.append((t,f,m,s,e,stop,v,first,rr));break
- ev=sorted(u for u in ev if u[0]>=start and phase(u[0],sym))
- return ev
+def rebounds(x, charts):
+    t=int(x[-1,0])
+    if t%900:
+        return []
+    B,_,_,_=calendar(x,900)
+    M,_,_,md=calendar(x,14400)
+    trend=confirm_price(M)
+    j=len(B)-2
+    e=x[-1,1]
+    out=[]
+    for name,boxes in [('Bounce',fixed(M,24)),('Flex',dynamic(M))]:
+        ok,lo,hi,left=boxes
+        for i in range(j-4,j):
+            k=np.searchsorted(md,B[i,0],'right')-1
+            if not ok[k] or abs(trend[k])==1:
+                continue
+            a,b=lo[k],hi[k]
+            w=b-a
+            sup,rez=a+.1*w,b-.1*w
+            for side,outer,inner,opp,col in [(1,a,sup,rez,3),(-1,b,rez,sup,2)]:
+                if not (side*(B[i-1,4]-inner)>0 and side*(B[i,col]-inner)<=0 and side*(B[i,4]-outer)>=0):
+                    continue
+                q=B[i+1:j+1]
+                if np.any(side*(q[:,4]-outer)<0) or np.any(side*(q[:,4]-opp)>=0):
+                    continue
+                reaction=(side*(q[:,4]-inner)>0)&(side*(q[:,4]-q[:,1])>0)
+                if not reaction[-1] or reaction[:-1].any():
+                    continue
+                c=B[j,4]
+                sl=side*min(side*outer,min(side*B[i:j+1,col]))-side*c*.0001
+                risk=side*(e-sl)
+                if risk<=.001*e or side*(e-inner)<=0 or max(side*c+2*side*(c-sl),side*e+2*risk)>=side*opp-.05*w:
+                    continue
+                key=(t,-14400,name,side)
+                if key in charts:
+                    continue
+                charts[key]=dict(bars=B[j-47:j+1],upper=M[left[k]:k+1],bottom=a,top=b,
+                    support=sup,resistance=rez,small=900,first=47+i-j,begin=0)
+                out.append((-14400,name,side,e,sl))
+    return out
