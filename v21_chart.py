@@ -23,7 +23,7 @@ def font(size,bold=False):
 
 def render(sym,t,hit,ctx,feed,replay=False):
     side,f,model,entry,sl,tp,rr,body=hit
-    img=Image.new("RGB",(1200,1120),BG)
+    img=Image.new("RGB",(1200,1074),BG)
     d=ImageDraw.Draw(img)
     def txt(x,y,label,color=INK,size=23,bold=False,anchor="lm"):
         d.text((x,y),str(label),font=font(size,bold),fill=color,anchor=anchor)
@@ -107,11 +107,12 @@ def render(sym,t,hit,ctx,feed,replay=False):
             for i in [0,12,24,36,47]:
                 txt(X(i),906,datetime.fromtimestamp(bars[i,0]+small,KST).strftime("%H:%M"),MUTED,18,False,"mm")
     source,stamp,candle,rule=feed
-    d.rounded_rectangle((26,934,1174,1106),18,fill=PANEL)
+    d.rounded_rectangle((26,934,1174,1060),18,fill=PANEL)
     txt(49,968,"직접 확인   /   "+source+"   ·   "+str(small//60)+"분",INK,25,True)
     txt(1147,968,candle+"   "+stamp+" KST",GOLD,22,True,"rm")
     txt(49,1022,rule,GOLD,24,True)
-    txt(49,1070,"대상 봉을 뺀 직전 20봉의 평균 거래량과 비교   ·   원본 거래량 자동 확인 안 함",MUTED,22)
+    if rule.startswith("필수"):
+        txt(1147,1022,"미확인 시 보류",MUTED,22,True,"rm")
     buf=BytesIO()
     img.save(buf,format="PNG")
     return buf.getvalue()

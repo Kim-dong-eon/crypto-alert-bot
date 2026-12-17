@@ -120,10 +120,8 @@ def guide(sym,model,ctx):
     start=int(ctx['bars'][index,0])
     stamp=datetime.fromtimestamp(start,KST).strftime('%m/%d %H:%M')+'~'+datetime.fromtimestamp(start+small,KST).strftime('%H:%M')
     candle='① 경계 접촉봉' if touch else '② 돌파 유지봉' if model=='Break' else '② 반응 확인봉'
-    rule={'Break':'필수 · 유지봉 거래량이 평균보다 클 때만 검토',
-          'Flex':'필수 · 접촉봉 거래량이 평균보다 클 때만 검토',
-          'Bounce':'참고 · 접촉봉 평균 초과 여부 기록, 미달도 허용',
-          'FVG':'참고 · 평균 초과 조건 없음. 가격 반응 우선'}[model]
+    rule=('필수 · 거래량 > Baseline(20) 확인' if model in ('Break','Flex')
+          else '참고 · 거래량과 Baseline(20) 비교')
     return feed,stamp,candle,rule
 
 def message(sym,t,hit,ctx):
@@ -138,15 +136,13 @@ def message(sym,t,hit,ctx):
             note='\n주의 · 4R 목표가가 반대 경계 구역에 닿거나 넘어감'
     elif model=='Break':
         note=f'\n유지봉 몸통 {body:.0%} · 경계 밖 마감'
-    caution='지연·누락 시 확인 전 진입 보류' if model in ('Break','Flex') else '거래량은 참고용'
+    caution=' · 미확인 시 보류' if model in ('Break','Flex') else ''
     return (f"[가격 신호] {sym}USDT {'롱' if side==1 else '숏'} · {name} 4R\n"
-            f"{market} 개장 후 {m}거래분 · {-f//3600}H → {tf}분 · 한국시간\n"
-            f"Bitget 기준 {e:,.8g} / 손절 {sl:,.8g} / 목표 {tp:,.8g}{note}\n\n"
-            f"원본 거래량 직접 확인 · 자동 검증 안 함\n"
-            f"☐ {feed} · {tf}분봉 · {candle}\n"
-            f"☐ {stamp} KST 마감봉의 거래량 확인\n"
-            f"☐ 해당 봉 제외 직전 20개 완료봉의 거래량 단순평균과 비교\n"
-            f"{rule}\n{caution} · 이미 보유 중이면 중복 진입 주의")
+            f"{market} 개장 +{m}분 · {-f//3600}H → {tf}분\n"
+            f"기준 {e:,.8g} / 손절 {sl:,.8g} / 목표 {tp:,.8g}{note}\n\n"
+            f"직접 확인 · {feed} {tf}분 · {stamp} KST\n"
+            f"{candle} | {rule}{caution}")
+
 
 def scan(sym,t):
     try:
