@@ -12,12 +12,15 @@ import requests
 from dotenv import load_dotenv
 
 from v21_engine import generate, rebounds, dst, hol, early
+from v21_volume import futures_chart, volume_footer
 
 MARKETS = dict(BTC="Binance BTCUSDT 무기한", ZEC="Binance ZECUSDT 무기한",
                XAU="COMEX 금 GC=F", XPT="NYMEX 백금 PL=F", QQQ="미국 QQQ 현물 ETF",
                MINIMAX="홍콩 0100.HK", ZHIPU="홍콩 2513.HK", ZHONGJI="홍콩 3308.HK",
                ASML="암스테르담 ASML.AS", MU="미국 MU 현물", LLY="미국 LLY 현물",
-               KUAISHOU="홍콩 1024.HK", MEDIATEK="대만 2454.TW")
+               KUAISHOU="홍콩 1024.HK", MEDIATEK="대만 2454.TW",
+               NVDA="미국 NVDA 현물", AAPL="미국 AAPL 현물", BE="미국 BE 현물")
+US_EQUITIES = frozenset(("QQQ", "MU", "LLY", "NVDA", "AAPL", "BE"))
 KST = timezone(timedelta(hours=9))
 STATE = Path("alert_state/v21.json")
 
@@ -64,6 +67,10 @@ def candles(symbol, t, count=7200):
 HK={'MINIMAX','ZHIPU','ZHONGJI','KUAISHOU'}
 LABEL={'Bounce':'BOX 반등','Flex':'가변 BOX 반등','Break':'BOX 돌파','FVG':'FVG 되돌림'}
 
+def us_session_minutes(t):
+    date = datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%d")
+    return 210 if date in early else 390
+
 def session(sym,t):
     day=datetime.fromtimestamp(t,timezone.utc)
     if day.weekday()>=5:
@@ -82,7 +89,7 @@ def session(sym,t):
         date=day.strftime('%Y%m%d')
         if date in hol:
             return None
-        market,elapsed,limit='미국',m-870+60*int(us<=t<ue),210 if date in early else 390
+        market,elapsed,limit='미국',m-870+60*int(us<=t<ue),us_session_minutes(t)
     if 0<elapsed<=limit:
         return market,elapsed
 
@@ -94,9 +101,13 @@ def select(sym,t,y,charts):
     x[-1,2:5]=x[-1,1]
     x[-1,5]=0
     events=[]
-    if info[1]<=180:
+    if sym in US_EQUITIES:
+        # The research uses Bitget's continuous chart and two independent entry windows.
+        if info[1] < us_session_minutes(t):
+            events.extend(hit for hit in generate(x, charts) if hit[1] == 'FVG' or info[1] <= 180)
+    elif info[1]<=180:
         events.extend(generate(x,charts))
-    if info[1]>120:
+    if sym not in US_EQUITIES and info[1]>120:
         events.extend(rebounds(x,charts))
     hits=[]
     for f,model,side,e,sl in events:
@@ -113,7 +124,7 @@ def select(sym,t,y,charts):
         return min(hits,key=lambda h:(['FVG','Break','Bounce','Flex'].index(h[2]),h[1]))
 
 def guide(sym,model,ctx):
-    feed=MARKETS[sym]
+    feed=futures_chart(sym)
     small=ctx['small']
     touch=model in ('Bounce','Flex')
     index=ctx['first'] if touch else -1
@@ -126,7 +137,7 @@ def guide(sym,model,ctx):
 
 def message(sym,t,hit,ctx):
     side,f,model,e,sl,tp,rr,body=hit
-    feed,stamp,candle,rule=guide(sym,model,ctx)
+    _,stamp,candle,rule=guide(sym,model,ctx)
     market,m=session(sym,t)
     tf=ctx['small']//60
     name=LABEL[model]
@@ -140,8 +151,9 @@ def message(sym,t,hit,ctx):
     return (f"[가격 신호] {sym}USDT {'롱' if side==1 else '숏'} · {name} 4R\n"
             f"{market} 개장 +{m}분 · {-f//3600}H → {tf}분\n"
             f"기준 {e:,.8g} / 손절 {sl:,.8g} / 목표 {tp:,.8g}{note}\n\n"
-            f"직접 확인 · {feed} {tf}분 · {stamp} KST\n"
-            f"{candle} | {rule}{caution}")
+            f"거래량 확인 · {tf}분 · {stamp} KST\n"
+            f"{candle} | {rule}{caution}\n\n"
+            f"{volume_footer(sym, tf)}")
 
 
 def scan(sym,t):
